@@ -111,10 +111,10 @@ python -m uvicorn app.main:app --port 8000
 
 - 离线单测 `tests/test_version_isolation_offline.py`（另有 `tests/test_diff_unit.py`）：
   纯函数验证版本选择、快照冻结、`due_at` 计算与 diff，不需要数据库。
-- 依赖数据库的集成测试 16 条（含 `tests/test_diff_unit.py` 2 条纯 diff 单测时，
-  原首轮套件共 18 条）：创建独立 schema `sop2515_it`、执行 Alembic 迁移、每个用例前
-  TRUNCATE，结束后删除 schema（`SOP_KEEP_SCHEMA=1` 可保留排查）。需要 CREATE/DROP
-  SCHEMA 权限。
+- 依赖数据库的集成测试 16 条：创建独立 schema `sop2515_it`、执行 Alembic 迁移、
+  每个用例前 TRUNCATE，结束后删除 schema（`SOP_KEEP_SCHEMA=1` 可保留排查）。
+  需要 CREATE/DROP SCHEMA 权限。加上 `tests/test_diff_unit.py` 的 2 条纯 diff 单测，
+  原首轮套件共 18 条；本轮再加 3 条离线版本计划单测，合计 21 条。
 
 ```bash
 # Linux/macOS
