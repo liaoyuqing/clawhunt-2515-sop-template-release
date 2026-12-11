@@ -1,19 +1,22 @@
 # clean anonymous tarball rerun: codeload tarball of the public repo, extracted to an empty directory
+# commit a5776460940b13ff333c4f753387812aeff60a53 (45 files, no tests/test_audit_sink_failures.py, no evidence/09-audit-failures.log)
+REPO https://github.com/liaoyuqing/clawhunt-2515-sop-template-release
+CODELOAD https://codeload.github.com/liaoyuqing/clawhunt-2515-sop-template-release/tar.gz/a5776460940b13ff333c4f753387812aeff60a53
+DB postgresql://<user>@8.137.90.154:5433/cf2515r9  schema sop2515_clean9 (fresh, dropped afterwards)
 
-$ python -m alembic upgrade head   # fresh schema, created before the run
+$ python -m alembic upgrade head   # fresh schema sop2515_clean9
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
 INFO  [alembic.runtime.migration] Running upgrade  -> 20261211_0001, sop template release tables
+INFO  [alembic.runtime.migration] Running upgrade 20261211_0001 -> 20261211_0002, sop audit outbox
 EXIT_CODE=0
 
-$ python -m alembic current   # fresh schema, created before the run
-20261211_0001 (head)
+$ python -m alembic current
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
-EXIT_CODE=0
+20261211_0002 (head)
 
-$ python -m alembic check   # fresh schema, created before the run
-No new upgrade operations detected.
+$ python -m alembic check
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
 INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.schemas
@@ -22,31 +25,21 @@ INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogener
 INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.constraints
 INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.defaults
 INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.comments
+No new upgrade operations detected.
 EXIT_CODE=0
 
-$ python -m alembic downgrade base   # fresh schema, created before the run
-INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
-INFO  [alembic.runtime.migration] Will assume transactional DDL.
-INFO  [alembic.runtime.migration] Running downgrade 20261211_0001 -> , sop template release tables
+$ python -m pytest -q   # SOP_TEST_DATABASE_URL=cf2515r9, isolated schema sop2515_it
+.....................................................................    [100%]
+69 passed in 67.17s (0:01:07)
 EXIT_CODE=0
 
-$ python -m alembic upgrade head   # fresh schema, created before the run
-INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
-INFO  [alembic.runtime.migration] Will assume transactional DDL.
-INFO  [alembic.runtime.migration] Running upgrade  -> 20261211_0001, sop template release tables
-EXIT_CODE=0
-
-$ python -m pytest -q   # DATABASE_URL / SOP_TEST_DATABASE_URL set
-.............................................................            [100%]
-61 passed in 47.51s
-EXIT_CODE=0
-
-$ python -m pytest tests/test_version_isolation_offline.py -q   # DATABASE_URL unset
+$ python -m pytest -q tests/test_version_isolation_offline.py   # no database needed
 ...                                                                      [100%]
-3 passed in 0.09s
+3 passed in 0.10s
 EXIT_CODE=0
 
-$ python -m pytest -q   # DATABASE_URL unset
-ss.............sss..ssssssssssss..........ssssssssssssssss...            [100%]
-28 passed, 33 skipped in 0.92s
+$ python -m pytest -q   # SOP_TEST_DATABASE_URL unset
+ss...........ssssss.sss.ss..ssssssssssss..........ssssssssssssssss...    [100%]
+28 passed, 41 skipped in 1.02s
 EXIT_CODE=0
+
