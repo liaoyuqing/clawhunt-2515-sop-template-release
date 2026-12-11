@@ -1,4 +1,4 @@
 $ python -m pytest -q
 .....................                                                    [100%]
-21 passed in 31.02s
+21 passed in 25.81s
 EXIT_CODE=0
