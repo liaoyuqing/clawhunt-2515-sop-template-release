@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -13,10 +14,10 @@ SCHEMA = "sop2515_it"
 
 
 def _database_url() -> str:
-    url = os.environ.get("SOP_TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
+    url = os.environ.get("SOP_TEST_DATABASE_URL")
     if not url:
         pytest.skip(
-            "SOP_TEST_DATABASE_URL (or DATABASE_URL) is required for PostgreSQL integration tests; "
+            "SOP_TEST_DATABASE_URL is required for PostgreSQL integration tests; "
             "offline unit tests do not need a database"
         )
     return url
@@ -74,6 +75,11 @@ def migrated_database(db_engine, database_url):
     from alembic import command
     from alembic.config import Config
 
+    # alembic/env.py needs DATABASE_URL; the app itself must read the isolated
+    # schema (SOP_DB_SCHEMA), so a shell-level DATABASE_URL cannot leak into later
+    # tests. app/db.database_url_from_env prefers DATABASE_URL over
+    # SOP_TEST_DATABASE_URL, therefore the patched value is removed again by the
+    # env_baseline autouse fixture below.
     os.environ["DATABASE_URL"] = database_url
     os.environ["SOP_DB_SCHEMA"] = SCHEMA
     _reset_schema(database_url)
@@ -90,8 +96,8 @@ def clean_tables(migrated_database, db_engine):
             with db_engine.begin() as conn:
                 conn.execute(
                     text(
-                        "TRUNCATE TABLE sop_instance_steps, sop_instances, sop_template_versions, "
-                        "sop_template_steps, sop_templates RESTART IDENTITY CASCADE"
+                        "TRUNCATE TABLE sop_audit_outbox, sop_instance_steps, sop_instances, "
+                        "sop_template_versions, sop_template_steps, sop_templates RESTART IDENTITY CASCADE"
                     )
                 )
             return
@@ -99,6 +105,24 @@ def clean_tables(migrated_database, db_engine):
             if attempt == 2:
                 raise
             time.sleep(1.5)
+
+
+@pytest.fixture(autouse=True)
+def env_baseline(monkeypatch):
+    """Per-test environment baseline.
+
+    * DATABASE_URL is scrubbed so the app connects through SOP_TEST_DATABASE_URL
+      and reads the isolated test schema, never the shell's default schema.
+    * The background outbox thread is off; each test ticks explicitly.
+    """
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("SOP_AUDIT_DISPATCHER", "0")
+
+
+@pytest.fixture(autouse=True)
+def no_background_dispatcher(monkeypatch):
+    """The background outbox thread is off in tests; each test ticks explicitly."""
+    monkeypatch.setenv("SOP_AUDIT_DISPATCHER", "0")
 
 
 @pytest.fixture()
@@ -121,3 +145,43 @@ def build_client(db_engine, audit_sink):
 def client(audit, db_engine, clean_tables):
     with build_client(db_engine, audit) as test_client:
         yield test_client
+
+
+def tick(db_engine, sink, attempts_elapsed=None, now=None):
+    """Run one deterministic dispatcher tick against the real database.
+
+    attempts_elapsed advances the clock by exactly that much since the last
+    attempt, so backoff schedules are tested without sleeping.
+    """
+    from sqlalchemy import text
+
+    from app.audit_outbox import deliver_pending
+
+    if now is None and attempts_elapsed is not None:
+        with db_engine.connect() as conn:
+            baseline = conn.execute(text("SELECT now()")).scalar_one()
+        now = baseline + timedelta(seconds=attempts_elapsed)
+    return deliver_pending(db_engine, sink, now=now)
+
+
+def outbox_rows(db_engine, template_id: str | None = None):
+    """Read outbox rows through a fresh connection (bypasses the API session)."""
+    sql = (
+        "SELECT id, event_type, org_id, payload, delivered_at, attempts, next_attempt_at, last_error "
+        "FROM sop_audit_outbox"
+    )
+    params: dict[str, object] = {}
+    if template_id is not None:
+        sql += " WHERE payload->>'entity_id' = :entity_id"
+        params["entity_id"] = template_id
+    sql += " ORDER BY created_at, id"
+    with db_engine.connect() as conn:
+        rows = conn.execute(text(sql), params).mappings().all()
+    return [dict(row) for row in rows]
+
+
+def as_utc(value):
+    """Normalise a timestamptz read back from PostgreSQL to a UTC-aware datetime."""
+    from datetime import timezone
+
+    return None if value is None else value.astimezone(timezone.utc)

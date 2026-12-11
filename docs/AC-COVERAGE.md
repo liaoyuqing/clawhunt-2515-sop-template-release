@@ -1,14 +1,14 @@
 # AC × 提案承诺 × 实测证据
 
 运行环境（实测）：PostgreSQL 16.16（pgvector 0.8.7），Python 3.11.9。
-测试入口：`SOP_TEST_DATABASE_URL=... python -m pytest -q`，结果 `61 passed in 48.45s`，
+测试入口：`SOP_TEST_DATABASE_URL=... python -m pytest -q`，结果 `69 passed in 72.22s`，
 `EXIT_CODE=0`，原始日志 `evidence/02-pytest.log`。
 离线入口（不需要数据库）：`python -m pytest tests/test_version_isolation_offline.py -q`，
-`3 passed in 0.11s`，`EXIT_CODE=0`，日志 `evidence/06-offline-tests.log`；
-不设数据库变量跑全量为 `28 passed, 33 skipped in 1.96s`，日志
+`3 passed in 0.13s`，`EXIT_CODE=0`，日志 `evidence/06-offline-tests.log`；
+不设数据库变量跑全量为 `28 passed, 41 skipped in 1.10s`，日志
 `evidence/07-no-db-suite.log`；
-租户隔离与审计失败分别为 `24 passed in 24.04s`（`evidence/08-tenant-isolation.log`）与
-`16 passed in 7.28s`（`evidence/09-audit-failures.log`）；匿名 tarball 干净目录复跑见
+租户隔离与审计 outbox 分别为 `24 passed in 24.59s`（`evidence/08-tenant-isolation.log`）与
+`26 passed in 26.16s`（`evidence/09-audit-outbox.log`）；匿名 tarball 干净目录复跑见
 `evidence/10-clean-tarball-run.log`。
 
 ## 一、需求验收标准（REQUIREMENT 优先）
@@ -60,13 +60,13 @@
 
 | 提案承诺 | 实际产物 | 结论 |
 | --- | --- | --- |
-| 5 张表：templates/steps/versions/instances/instance_steps | 迁移 `20261211_0001` 建 5 表（证据 03 表清单） | 一致 |
+| 5 张表：templates/steps/versions/instances/instance_steps | 迁移 `20261211_0001` 建 5 表（证据 03 表清单），`20261211_0002` 加审计 outbox 表 | 一致 |
 | 版本 append-only JSONB 快照 | `sop_template_versions.snapshot` JSONB，仅插入；改草稿后 v1 快照不变（`test_publish_rewrites_draft_snapshot_but_keeps_published_versions`） | 一致 |
 | 实例创建时物化步骤并算死 `due_at` | `start_instance` 从版本快照插入 `sop_instance_steps`，`due_at = started_at + sla`（AC1 断言） | 一致 |
 | 发布校验顺序 404→403→409→422 notes→422 步骤→diff→版本→审计 | `publish_template` 按此顺序；测试覆盖 404/403/409/422 | 一致 |
 | diff 按 step_key，含 added/removed/modified/reordered/unchanged；modified 为逐字段 | `app/diff.py`；AC4 断言精确列表；reorder 单测 | 一致 |
 | 停用不动版本，新实例 409 | `disable_template` 只改状态；AC2 断言 | 一致 |
-| 审计 AuditSink 协议 + 内存桩，生产 HttpAuditSink | `app/audit.py`；测试用 `InMemoryAuditSink`；`HttpAuditSink` 用标准库 urllib | 一致 |
+| 审计 AuditSink 协议 + 内存桩，生产 HttpAuditSink | `app/audit.py`；测试用 `InMemoryAuditSink`；`HttpAuditSink` 用标准库 urllib；投递经 `app/audit_outbox.py` 事务性 outbox，业务接口不依赖审计可用性 | 一致（第七轮加强：审计失败不再回滚业务） |
 | 不做实例迁移到新版本（README 写明） | README §8 边界；实例只读自身步骤 | 一致 |
 | 本单不用 Redis/pgvector 列 | requirements 无 redis；迁移无 vector 列；PG 服务器启用 pgvector 0.8.7 仅作环境事实 | 一致 |
 
@@ -83,11 +83,16 @@
 - 库内约束：5 张表 `org_id` 为原生 `uuid` 非空并有 `org_id` 索引（inspector 报告
   `ORG_COLUMN_REPORT`）；直插 `org_id='not-a-uuid'` 抛 `sqlalchemy.exc.DBAPIError`
   （`psycopg.errors.DataError`, `invalid input syntax for type uuid`），见 `NON_UUID_ORG_ID`。
-- 审计投递：`SOP_AUDIT_TIMEOUT_SECONDS`（默认 3.0 秒）；`socket.timeout` →
-  `audit sink timed out after Ns`、5xx → `audit sink returned HTTP 500`、`OSError` →
-  `audit sink unavailable: ...`，均抛 `AuditDeliveryError`；审计在提交前投递，失败即回滚，
-  `POST /publish` 返回 503 `audit_unavailable` 且 `sop_template_versions` 行数不变；
-  用例 `tests/test_audit_sink_failures.py`（9 条），证据 `evidence/09-audit-failures.log`。
+- 审计投递（第七轮改为事务性 outbox，2026-12-11，预检 blocked_by=side-effect 依赖）：
+  业务事务内写 `sop_audit_outbox`，与版本/状态同一提交；审计服务不可达时 `POST /publish`
+  仍 200，版本已落库，响应 `audit.state="queued"`，outbox 行 `delivered_at IS NULL`、
+  `attempts=1`、`last_error` 记录原因；后台 tick 在恢复后把该行投递且只投一次
+  （`OUTBOX_DELIVERED_AFTER_TICK`）；退避 1→256→300 秒、第 10 次失败标 `dead:` 且保留行
+  （`OUTBOX_BACKOFF`）；双线程并发 `SKIP LOCKED` 6 行各投一次（`OUTBOX_SKIP_LOCKED`）。
+  传输层报错文案不变：`SOP_AUDIT_TIMEOUT_SECONDS`（默认 3.0 秒）、超时
+  `audit sink timed out after Ns`、5xx `audit sink returned HTTP 500`、连接失败
+  `audit sink unavailable: ...`。用例 `tests/test_audit_outbox.py`（26 条）+
+  `tests/test_audit_diff.py`（2 条，断言已落库事件内容），证据 `evidence/09-audit-outbox.log`。
 
 ## 三、两轮验证
 
@@ -110,13 +115,13 @@
 export DATABASE_URL='postgresql+psycopg://<user>:<password>@<pg-host>:5432/<database>'
 export SOP_DB_SCHEMA=sop2515_evidence
 python -m alembic upgrade head
-python -m alembic current               # 20261211_0001 (head)
+python -m alembic current               # 20261211_0002 (head)
 python -m alembic check                 # No new upgrade operations detected.
 python -m alembic downgrade base
 python -m alembic upgrade head          # 五步全绿，见 evidence/05-alembic-check.log
 python scripts/check_env.py             # 见 evidence/03-postgres-version.log
 export SOP_TEST_DATABASE_URL="$DATABASE_URL"
-python -m pytest -q                     # 61 passed in 48.45s，见 evidence/02-pytest.log
+python -m pytest -q                     # 69 passed in 72.22s，见 evidence/02-pytest.log
 env -u DATABASE_URL -u SOP_TEST_DATABASE_URL python -m pytest tests/test_version_isolation_offline.py -q
-                                        # 3 passed in 0.11s，见 evidence/06-offline-tests.log
+                                        # 3 passed in 0.13s，见 evidence/06-offline-tests.log
 ```

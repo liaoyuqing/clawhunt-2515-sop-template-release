@@ -1,4 +1,10 @@
-$ python -m pytest -q
-.............................................................            [100%]
-61 passed in 48.45s
+.....................................................................    [100%]
+============================= slowest 5 durations =============================
+4.63s call     tests/test_audit_outbox.py::test_failures_back_off_then_mark_dead
+3.92s call     tests/test_version_isolation.py::test_v1_instance_keeps_old_sla_after_v2_publish
+3.49s setup    tests/test_audit_diff.py::test_audit_event_for_publish_contains_added_removed_modified_diff
+3.15s call     tests/test_disable.py::test_disable_blocks_new_instances_but_running_instance_finishes
+2.80s call     tests/test_tenant_isolation.py::test_tenant_a_keeps_its_own_semantics
+69 passed in 72.22s (0:01:12)
+
 EXIT_CODE=0

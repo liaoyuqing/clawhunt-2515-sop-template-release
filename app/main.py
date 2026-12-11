@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -9,7 +10,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .api import router
-from .audit import AuditDeliveryError, AuditSink, build_audit_sink
+from .audit import AuditSink, build_audit_sink
+from .audit_outbox import OutboxDispatcher, audit_dispatcher_enabled
 from .db import build_engine, build_session_factory, database_url_from_env
 from .errors import DomainError, ValidationFailed
 
@@ -26,12 +28,28 @@ def create_app(
         schema = os.environ.get("SOP_DB_SCHEMA") or None
         engine = build_engine(url, schema)
 
-    app = FastAPI(title="SOP template release service", version="1.0.0")
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        # Background audit outbox dispatcher: delivers queued events every 5s.
+        # It never touches a request; stopping it only pauses retries.
+        dispatcher = None
+        if audit_dispatcher_enabled():
+            dispatcher = OutboxDispatcher(application.state.engine, application.state.audit_sink)
+            dispatcher.start()
+            application.state.audit_dispatcher = dispatcher
+        try:
+            yield
+        finally:
+            if dispatcher is not None:
+                dispatcher.stop()
+
+    app = FastAPI(title="SOP template release service", version="1.1.0", lifespan=lifespan)
     app.state.engine = engine
     app.state.session_factory = build_session_factory(engine)
     app.state.audit_sink = audit_sink if audit_sink is not None else build_audit_sink(
         os.environ.get("SOP_AUDIT_URL")
     )
+    app.state.audit_dispatcher = None
 
     @app.exception_handler(DomainError)
     async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:
@@ -43,17 +61,6 @@ def create_app(
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": {"code": exc.code, **exc.extra}},
-        )
-
-    @app.exception_handler(AuditDeliveryError)
-    async def audit_delivery_error_handler(request: Request, exc: AuditDeliveryError) -> JSONResponse:
-        # The audit record could not be delivered, so the business transaction is
-        # rolled back (nothing is committed) and the caller gets 503 instead of a
-        # half-applied change with a silently lost audit trail.
-        logger.warning("audit delivery failed: %s", exc)
-        return JSONResponse(
-            status_code=503,
-            content={"detail": {"code": "audit_unavailable"}},
         )
 
     @app.exception_handler(RequestValidationError)

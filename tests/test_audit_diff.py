@@ -1,6 +1,16 @@
 from __future__ import annotations
 
+from app.audit import AuditEvent
+from tests.conftest import outbox_rows
 from tests.helpers import create_template, headers, publish, replace_draft, steps
+
+
+def _payloads(db_engine, template_id, event_type):
+    return [
+        row["payload"]
+        for row in outbox_rows(db_engine, template_id)
+        if row["event_type"] == event_type
+    ]
 
 
 def _seed_steps():
@@ -12,12 +22,17 @@ def _seed_steps():
     return seeded
 
 
-def test_audit_event_for_publish_contains_added_removed_modified_diff(client, audit):
+def test_audit_event_for_publish_contains_added_removed_modified_diff(client, audit, db_engine):
     seeded = _seed_steps()
     template = create_template(client, step_list=seeded)
     publish(client, template["id"], notes="v1")
+    # The event is read back from the outbox row (not from the in-memory stub):
+    # the transaction wrote it, then the post-commit delivery handed it to the sink.
     assert len(audit.calls) == 1
-    first = audit.calls[0]
+    rows = outbox_rows(db_engine, template["id"])
+    assert [row["event_type"] for row in rows] == ["sop.template.published"]
+    assert rows[0]["delivered_at"] is not None and rows[0]["attempts"] == 1
+    first = AuditEvent.from_payload(rows[0]["payload"])
     assert first.event_type == "sop.template.published"
     assert first.entity_id == template["id"]
     assert first.diff["from_version_no"] is None
@@ -40,7 +55,9 @@ def test_audit_event_for_publish_contains_added_removed_modified_diff(client, au
     publish(client, template["id"], notes="v2: 增删改各一处")
 
     assert len(audit.calls) == 2
-    event = audit.calls[1]
+    published = _payloads(db_engine, template["id"], "sop.template.published")
+    assert len(published) == 2
+    event = AuditEvent.from_payload(published[1])
     assert event.event_type == "sop.template.published"
     diff = event.diff
     assert diff["from_version_no"] == 1
@@ -55,16 +72,19 @@ def test_audit_event_for_publish_contains_added_removed_modified_diff(client, au
     assert event.actor == "qa-user"
 
 
-def test_disable_writes_audit_event_with_frozen_diff(client, audit):
+def test_disable_writes_audit_event_with_frozen_diff(client, audit, db_engine):
     template = create_template(client)
     publish(client, template["id"], notes="v1")
-    client.post(f"/api/sop/templates/{template['id']}/disable", headers=headers())
+    response = client.post(f"/api/sop/templates/{template['id']}/disable", headers=headers())
+    assert response.status_code == 200, response.text
 
-    disabled_events = [
-        event for event in audit.calls if event.event_type == "sop.template.disabled"
+    assert [event.event_type for event in audit.calls if event.event_type == "sop.template.disabled"] == [
+        "sop.template.disabled"
     ]
+    disabled_events = _payloads(db_engine, template["id"], "sop.template.disabled")
     assert len(disabled_events) == 1
-    event = disabled_events[0]
+    event = AuditEvent.from_payload(disabled_events[0])
+    assert set(event.diff) >= {"added", "removed", "modified", "reordered", "unchanged"}
     assert event.diff == {
         "from_version_no": 1,
         "to_version_no": 1,
@@ -74,7 +94,7 @@ def test_disable_writes_audit_event_with_frozen_diff(client, audit):
         "reordered": [],
         "unchanged": ["check-in", "tour", "patrol"],
     }
-    payload = event.as_payload()
+    payload = AuditEvent.from_payload(disabled_events[0]).as_payload()
     assert payload["diff"]["unchanged"] == ["check-in", "tour", "patrol"]
     assert event.context == {
         "published_version_no": 1,
@@ -82,4 +102,3 @@ def test_disable_writes_audit_event_with_frozen_diff(client, audit):
         "step_count": 3,
     }
     assert event.entity_id == template["id"]
-    assert event.occurred_at

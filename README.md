@@ -68,8 +68,9 @@ python -m alembic check      # 模型与迁移必须零漂移
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
 INFO  [alembic.runtime.migration] Running upgrade  -> 20261211_0001, sop template release tables
+INFO  [alembic.runtime.migration] Running upgrade 20261211_0001 -> 20261211_0002, sop audit outbox
 EXIT_CODE=0
-20261211_0001 (head)
+20261211_0002 (head)
 ```
 
 全新 schema 上的五步往返（upgrade → current → check → downgrade base → upgrade）
@@ -79,7 +80,9 @@ EXIT_CODE=0
 `evidence/03-postgres-version.log`（PostgreSQL 16.16 / pgvector 0.8.7，含 5 张业务表）。
 
 迁移创建：`sop_templates`、`sop_template_steps`、`sop_template_versions`、
-`sop_instances`、`sop_instance_steps`，以及 `(template_id, version_no)` 唯一索引、
+`sop_instances`、`sop_instance_steps`（`20261211_0001`）与审计 outbox 表
+`sop_audit_outbox`（`20261211_0002`，含待投递部分索引
+`ix_sop_audit_outbox_pending(delivered_at, next_attempt_at)`），以及 `(template_id, version_no)` 唯一索引、
 草稿 `step_key` 局部唯一索引（`deleted_at IS NULL`）、`sla_minutes >= 1` 检查约束。
 
 ## 5. 启动
@@ -124,9 +127,11 @@ SQL 片段一律 `422`，响应体 `{"detail":{"code":"invalid_request","errors"
 - 依赖数据库的集成测试：创建独立 schema `sop2515_it`、执行 Alembic 迁移、
   每个用例前 TRUNCATE，结束后删除 schema（`SOP_KEEP_SCHEMA=1` 可保留排查）。
   需要 CREATE/DROP SCHEMA 权限。其中 `tests/test_tenant_isolation.py` 覆盖请求头边界、
-  跨租户 404 不泄漏、`org_id` 列类型与库内 uuid 约束；`tests/test_audit_sink_failures.py`
-  覆盖审计超时/5xx/连接失败与审计失败时的整笔回滚（9 个测试函数，超时参数化后 16 条用例）。
-  全量套件共 61 条（本轮实测）。
+  跨租户 404 不泄漏、`org_id` 列类型与库内 uuid 约束；`tests/test_audit_outbox.py`
+  覆盖审计 outbox 的全链路（传输层超时/5xx/连接失败的报错文案、审计不可达时发布/停用/恢复
+  仍 200 且行 `queued`、后台 tick 恢复后只投一次、退避 1→300 秒、10 次失败标 dead 且不删行、
+  双线程 SKIP LOCKED 不重复投递），`tests/test_audit_diff.py` 断言已落库的 outbox 事件内容。
+  全量套件共 69 条（本轮实测）。
 
 ```bash
 # Linux/macOS
@@ -141,16 +146,19 @@ python -m pytest -q
 实测输出（2026-12-11，PostgreSQL 16.16）：
 
 ```
-.............................................................            [100%]
-61 passed in 48.45s
+.....................................................................    [100%]
+69 passed in 72.22s (0:01:12)
 EXIT_CODE=0
 ```
+
+测试入口只认 `SOP_TEST_DATABASE_URL`；若 shell 里另有 `DATABASE_URL`，用例会自动屏蔽它，
+保证应用读的是隔离 schema `sop2515_it`（见 `tests/conftest.py` 的 `env_baseline`）。
 
 离线可复现（不设置 `DATABASE_URL`，只跑纯函数单测）：
 
 ```bash
 python -m pytest tests/test_version_isolation_offline.py -q
-# 3 passed in 0.11s, EXIT_CODE=0
+# 3 passed in 0.13s, EXIT_CODE=0
 ```
 
 不设置数据库变量跑全量时，依赖库的集成用例自动 skip（单条 skip，不会整体失败），
@@ -158,21 +166,22 @@ python -m pytest tests/test_version_isolation_offline.py -q
 
 ```bash
 python -m pytest -q
-# 28 passed, 33 skipped in 1.96s, EXIT_CODE=0
+# 28 passed, 41 skipped in 1.10s, EXIT_CODE=0
 ```
 
-证据（数字以日志为准）：`evidence/02-pytest.log`（`61 passed in 48.45s`）、
-`evidence/06-offline-tests.log`（`3 passed in 0.11s`）、`evidence/07-no-db-suite.log`
-（`28 passed, 33 skipped in 1.96s`）、`evidence/08-tenant-isolation.log`（`24 passed in 24.04s`）、
-`evidence/09-audit-failures.log`（`16 passed in 7.28s`）、`evidence/10-clean-tarball-run.log`
-（匿名 tarball 干净目录复跑记录）。
+证据（数字以日志为准）：`evidence/02-pytest.log`（`69 passed in 72.22s`）、
+`evidence/06-offline-tests.log`（`3 passed in 0.13s`）、`evidence/07-no-db-suite.log`
+（`28 passed, 41 skipped in 1.10s`）、`evidence/08-tenant-isolation.log`（`24 passed in 24.59s`）、
+`evidence/09-audit-outbox.log`（`26 passed in 26.16s`，含 `OUTBOX_*` 实测行）、
+`evidence/10-clean-tarball-run.log`（匿名 tarball 干净目录复跑记录）。
 逐条 AC 与用例对应见 `docs/AC-COVERAGE.md`。
 
 ## 7. 版本隔离与审计设计
 
 - 发布：`SELECT ... FOR UPDATE` 锁模板行（`WHERE id = ? AND org_id = ?`，跨租户等同不存在），
   校验顺序 404 → 409（已停用）→
-  422（`release_notes` 为空/步骤不完整）→ 计算差异 → 插入版本快照 → 写审计 → 提交。
+  422（`release_notes` 为空/步骤不完整）→ 计算差异 → 插入版本快照 → 同一事务内插入审计
+  outbox 行 → 提交。
 - 版本表只追加，快照为 JSONB；草稿步骤修改不会回写历史版本。
 - 实例创建时读取当前 `published_version_no` 的快照，把步骤与 `due_at = started_at + sla`
   物化进 `sop_instance_steps`；实例读取不 join 模板/版本表，因此后续发布不影响旧实例。
@@ -185,11 +194,14 @@ python -m pytest -q
 - 审计：`AuditSink` 协议；测试用 `InMemoryAuditSink` 桩断言；未配置 `SOP_AUDIT_URL` 时
   用 `NullAuditSink`；配置后 `HttpAuditSink` 以标准库 `urllib` POST 到
   `<SOP_AUDIT_URL>/events`。这是与 S2-AUDIT 的对接点，本仓库不内置审计服务。
-- 审计投递失败语义：每次请求有界超时 `SOP_AUDIT_TIMEOUT_SECONDS`（默认 3.0 秒，
-  非法值回落默认），超时 → `audit sink timed out after Ns`、5xx → `audit sink returned
-  HTTP <code>`、连接失败 → `audit sink unavailable: ...`，三者都抛 `AuditDeliveryError`；
-  服务在提交前投递审计，投递失败即回滚并返回 `503 {"detail":{"code":"audit_unavailable"}}`，
-  不会出现「已发布但无审计」的半提交状态。
+- 审计投递语义（事务性 outbox，⾮阻塞）：业务事务内写 `sop_audit_outbox` 行并与业务数据一起
+  提交，审计服务可用性不影响发布/停用/恢复；提交后尽力投递一次，响应体带
+  `audit: {event_id, state: delivered|queued}`。后台线程（`SOP_AUDIT_DISPATCHER=0` 可关，
+  默认开，间隔 5 秒）用 `SELECT ... FOR UPDATE SKIP LOCKED` 认领到期行重投，退避
+  1/2/4/…/256/300 秒，第 10 次失败标记 `last_error = "dead: ..."` 且保留行不删，便于人工重放。
+  单次尝试有界超时 `SOP_AUDIT_TIMEOUT_SECONDS`（默认 3.0 秒，非法值回落默认）：超时 →
+  `audit sink timed out after Ns`、5xx → `audit sink returned HTTP <code>`、连接失败 →
+  `audit sink unavailable: ...`，错误文本落进 outbox 行的 `last_error`。
 - 不引入任何向境外发送数据的第三方 SDK；不引入 Redis（本单无此依赖）。
 
 ## 8. 边界（已知缺口）

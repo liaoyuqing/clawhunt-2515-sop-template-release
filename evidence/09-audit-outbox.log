@@ -1,0 +1,18 @@
+AUDIT_TIMEOUT {"exception": "AuditDeliveryError", "message": "audit sink timed out after 1.5s: timed out"}
+...........OUTBOX_QUEUED {"status": 200, "versions": 1, "published_version_no": 1, "audit_state": "queued", "delivered_at": null, "attempts": 1}
+....OUTBOX_DELIVERED_AFTER_TICK {"first_tick_claimed": 0, "tick_claimed": 1, "tick_delivered": 1, "second_tick_claimed": 0, "sink_events": 1, "attempts": 2}
+...OUTBOX_BACKOFF {"attempts": [{"attempt": 1, "wait_before_dead": false}, {"attempt": 2, "wait_before_dead": false}, {"attempt": 3, "wait_before_dead": false}, {"attempt": 4, "wait_before_dead": false}, {"attempt": 5, "wait_before_dead": false}, {"attempt": 6, "wait_before_dead": false}, {"attempt": 7, "wait_before_dead": false}, {"attempt": 8, "wait_before_dead": false}, {"attempt": 9, "wait_before_dead": false}, {"attempt": 10, "wait_before_dead": true}], "rows_kept": 1}
+.OUTBOX_SKIP_LOCKED {"rows": 6, "claimed_per_thread": [0, 6], "delivered_per_thread": [0, 6], "unique_claimed": 6, "sink_calls": 6}
+.......
+26 passed in 26.16s
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 20261211_0001, sop template release tables
+INFO  [alembic.runtime.migration] Running upgrade 20261211_0001 -> 20261211_0002, sop audit outbox
+WARNI [app.audit_outbox] audit outbox 6f0fe47b-5059-4ae8-b65e-34b03cfe055e delivery failed (attempt 1): audit sink unavailable: [Errno 111] Connection refused
+WARNI [app.audit_outbox] audit outbox 575e0845-526a-490a-894c-98370dfc0343 delivery failed (attempt 1): audit sink unavailable: [Errno 111] Connection refused
+WARNI [app.audit_outbox] audit outbox 1592d1d9-9db3-49a5-9b4f-eb863bd5cadf delivery failed (attempt 1): audit sink unavailable: [Errno 111] Connection refused
+WARNI [app.audit_outbox] audit outbox d3e6c996-f087-4994-a8a8-831d57c0f941 delivery failed (attempt 1): audit sink returned HTTP 500
+WARNI [app.audit_outbox] audit outbox b7d9e822-dc3e-44ea-b662-86ffaadd30ac delivery failed (attempt 1): audit sink returned HTTP 500
+
+EXIT_CODE=0

@@ -8,7 +8,8 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .audit import AuditDeliveryError, AuditEvent, AuditSink, utcnow
+from . import audit_outbox
+from .audit import AuditEvent, AuditSink, utcnow
 from .diff import compute_diff
 from .errors import Conflict, NotFound, ValidationFailed
 from .models import (
@@ -19,6 +20,24 @@ from .models import (
     SopTemplateVersion,
 )
 from .versioning import build_instance_plan, frozen_diff
+
+# The business transaction commits first; only then is the outbox row handed to
+# the sink. A failed delivery never fails the request (the row stays queued and
+# the background dispatcher retries it with backoff).
+
+
+def _audit_ref(row, state: str) -> dict[str, str]:
+    return {"event_id": str(row.id), "state": audit_outbox.audit_state(state)}
+
+
+def _deliver_after_commit(session: Session, audit: AuditSink | None, row) -> str:
+    # Called only after a successful commit; the row is durable by then.
+    # Without a sink (sync worker without app state) delivery is left to the
+    # background dispatcher: the event is committed, so nothing is lost.
+    if audit is None:
+        return "failed"
+    return audit_outbox.deliver_after_commit(session.get_bind(), audit, row.id)
+
 
 SNAPSHOT_FIELDS = (
     "step_key",
@@ -349,7 +368,7 @@ def publish_template(
     org_id: uuid.UUID,
     actor: str,
     release_notes: str,
-    audit: AuditSink,
+    audit: AuditSink | None = None,
 ) -> dict[str, Any]:
     template = _get_template_for_update(session, template_id, org_id)
     if template.status == "disabled":
@@ -423,10 +442,11 @@ def publish_template(
     template.status = "published"
     template.updated_at = now
 
-    # Deliver the audit record before committing: if the audit service times out
-    # or answers 5xx, AuditDeliveryError propagates and the request session is
-    # rolled back, so no half-published version survives without an audit trail.
-    audit.record(
+    # The audit event is written to the outbox on this same transaction, so it is
+    # durable exactly when the version is. The audit service is contacted only
+    # after commit, and a failure there just leaves the row queued.
+    audit_row = audit_outbox.enqueue(
+        session,
         AuditEvent(
             event_type="sop.template.published",
             entity_type="sop_template",
@@ -441,7 +461,8 @@ def publish_template(
                 "release_notes": notes,
                 "step_count": len(step_dicts),
             },
-        )
+        ),
+        now=now,
     )
     try:
         session.commit()
@@ -450,9 +471,7 @@ def publish_template(
         raise Conflict(
             "version_conflict", template_id=str(template_id), version_no=new_version_no
         ) from exc
-    except AuditDeliveryError:
-        session.rollback()
-        raise
+    delivery = _deliver_after_commit(session, audit, audit_row)
 
     return {
         "template_id": str(template.id),
@@ -461,6 +480,7 @@ def publish_template(
         "published_at": _iso(version.published_at),
         "published_by": version.published_by,
         "diff": diff,
+        "audit": _audit_ref(audit_row, delivery),
     }
 
 
@@ -470,7 +490,7 @@ def disable_template(
     template_id: uuid.UUID,
     org_id: uuid.UUID,
     actor: str,
-    audit: AuditSink,
+    audit: AuditSink | None = None,
 ) -> dict[str, Any]:
     template = _get_template_for_update(session, template_id, org_id)
     if template.status == "disabled":
@@ -490,7 +510,8 @@ def disable_template(
             )
         ).scalar_one_or_none()
     diff = frozen_diff(published_version.snapshot if published_version else None)
-    audit.record(
+    audit_row = audit_outbox.enqueue(
+        session,
         AuditEvent(
             event_type="sop.template.disabled",
             entity_type="sop_template",
@@ -504,10 +525,14 @@ def disable_template(
                 "disabled_by": actor,
                 "step_count": len(diff["unchanged"]),
             },
-        )
+        ),
+        now=now,
     )
     session.commit()
-    return template_to_dict(template, _draft_steps(session, template.id))
+    delivery = _deliver_after_commit(session, audit, audit_row)
+    result = template_to_dict(template, _draft_steps(session, template.id))
+    result["audit"] = _audit_ref(audit_row, delivery)
+    return result
 
 
 def enable_template(
@@ -516,7 +541,7 @@ def enable_template(
     template_id: uuid.UUID,
     org_id: uuid.UUID,
     actor: str,
-    audit: AuditSink,
+    audit: AuditSink | None = None,
 ) -> dict[str, Any]:
     template = _get_template_for_update(session, template_id, org_id)
     if template.status != "disabled":
@@ -527,7 +552,8 @@ def enable_template(
     template.disabled_at = None
     template.disabled_by = None
     template.updated_at = now
-    audit.record(
+    audit_row = audit_outbox.enqueue(
+        session,
         AuditEvent(
             event_type="sop.template.enabled",
             entity_type="sop_template",
@@ -537,10 +563,14 @@ def enable_template(
             occurred_at=now.isoformat(),
             diff=None,
             context={"published_version_no": template.published_version_no},
-        )
+        ),
+        now=now,
     )
     session.commit()
-    return template_to_dict(template, _draft_steps(session, template.id))
+    delivery = _deliver_after_commit(session, audit, audit_row)
+    result = template_to_dict(template, _draft_steps(session, template.id))
+    result["audit"] = _audit_ref(audit_row, delivery)
+    return result
 
 
 def get_template_view(

@@ -160,3 +160,29 @@ class SopInstanceStep(Base, TimestampMixin):
         UniqueConstraint("instance_id", "step_key", name="uq_sop_instance_steps_key"),
         Index("ix_sop_instance_steps_instance", "instance_id", "step_no"),
     )
+
+
+class SopAuditOutbox(Base):
+    """Transactional outbox for audit events (see app/audit_outbox.py).
+
+    The row is written in the same transaction as the business change, so an
+    audit event can never be lost by a rollback, and the business request never
+    waits on the audit service. A dispatcher delivers pending rows afterwards and
+    retries with exponential backoff; exhausted rows stay in the table.
+    """
+
+    __tablename__ = "sop_audit_outbox"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    org_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    event_type: Mapped[str] = mapped_column(Text, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        Index("ix_sop_audit_outbox_pending", "delivered_at", "next_attempt_at"),
+    )

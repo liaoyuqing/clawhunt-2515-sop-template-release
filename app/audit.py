@@ -21,6 +21,20 @@ class AuditEvent:
     def as_payload(self) -> dict[str, Any]:
         return asdict(self)
 
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "AuditEvent":
+        """Rebuild an event from an outbox row (JSONB round-trip)."""
+        return cls(
+            event_type=payload["event_type"],
+            entity_type=payload["entity_type"],
+            entity_id=payload["entity_id"],
+            org_id=payload["org_id"],
+            actor=payload["actor"],
+            occurred_at=payload["occurred_at"],
+            diff=payload.get("diff"),
+            context=dict(payload.get("context") or {}),
+        )
+
 
 class AuditSink(Protocol):
     def record(self, event: AuditEvent) -> None:
@@ -66,11 +80,15 @@ def audit_timeout_from_env(default: float = DEFAULT_AUDIT_TIMEOUT_SECONDS) -> fl
 class HttpAuditSink:
     """S2-AUDIT integration point, implemented with the standard library only.
 
-    Sends POST <SOP_AUDIT_URL>/events with the event JSON. Failure raises
-    AuditDeliveryError so the caller aborts the business transaction instead of
-    silently losing the audit trail. Each call is bounded by ``timeout`` seconds
-    (connect+read), configurable via SOP_AUDIT_TIMEOUT_SECONDS (default 3.0),
-    so a hung audit service cannot block the request thread indefinitely.
+    Sends POST <SOP_AUDIT_URL>/events with the event JSON. This is the transport
+    layer of the audit outbox (app/audit_outbox.py): it is only called after the
+    business transaction committed (best effort, in background or right after
+    commit), never inside the request transaction. Failure raises
+    AuditDeliveryError, which marks the outbox row for exponential-backoff
+    retry instead of aborting the business change. Each call is bounded by
+    ``timeout`` seconds (connect+read), configurable via
+    SOP_AUDIT_TIMEOUT_SECONDS (default 3.0), so a hung audit service cannot
+    block a dispatcher thread indefinitely.
     """
 
     def __init__(self, base_url: str, timeout: float = DEFAULT_AUDIT_TIMEOUT_SECONDS) -> None:

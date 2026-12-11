@@ -1,14 +1,11 @@
-# Alembic round-trip in fresh schema sop2515_verify (PostgreSQL 16)
-# Five steps: upgrade -> current -> check -> downgrade base -> upgrade.
-
 $ python -m alembic upgrade head
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
-INFO  [alembic.runtime.migration] Running upgrade  -> 20261211_0001, sop template release tables
+INFO  [alembic.runtime.migration] Running upgrade 20261211_0001 -> 20261211_0002, sop audit outbox
 EXIT_CODE=0
 
 $ python -m alembic current
-20261211_0001 (head)
+20261211_0002 (head)
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
 EXIT_CODE=0
@@ -28,6 +25,7 @@ EXIT_CODE=0
 $ python -m alembic downgrade base
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running downgrade 20261211_0002 -> 20261211_0001, sop audit outbox
 INFO  [alembic.runtime.migration] Running downgrade 20261211_0001 -> , sop template release tables
 EXIT_CODE=0
 
@@ -35,4 +33,11 @@ $ python -m alembic upgrade head
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
 INFO  [alembic.runtime.migration] Running upgrade  -> 20261211_0001, sop template release tables
+INFO  [alembic.runtime.migration] Running upgrade 20261211_0001 -> 20261211_0002, sop audit outbox
+EXIT_CODE=0
+
+$ python -m alembic current
+20261211_0002 (head)
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
 EXIT_CODE=0

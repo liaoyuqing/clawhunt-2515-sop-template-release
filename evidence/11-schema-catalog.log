@@ -1,10 +1,33 @@
-# live catalog dump of the alembic-migrated schema (read-only SELECT)
-# sources: pg_constraint, pg_indexes, information_schema.columns
-CONSTRAINTS {"sop_instance_steps": {"uq_sop_instance_steps_key": "UNIQUE (instance_id, step_key)"}, "sop_template_versions": {"uq_sop_template_versions_no": "UNIQUE (template_id, version_no)"}}
-INDEXES {"ix_sop_templates_org_id": "CREATE INDEX ix_sop_templates_org_id ON sop_templates USING btree (org_id)", "uq_sop_templates_org_code": "CREATE UNIQUE INDEX uq_sop_templates_org_code ON sop_templates USING btree (org_id, code) WHERE (deleted_at IS NULL)"}
-ORG_ID_COLUMNS [["sop_instance_steps", "uuid", "NO"], ["sop_instances", "uuid", "NO"], ["sop_template_steps", "uuid", "NO"], ["sop_template_versions", "uuid", "NO"], ["sop_templates", "uuid", "NO"]]
-FIRST_INSERT version_no=1 COMMITTED
-DUPLICATE version_no=1 REJECTED: duplicate key value violates unique constraint "uq_sop_template_versions_no"
-VERSIONS_AFTER_BOTH_INSERTS 1
-PROBE_ROWS_LEFT 0 (probe template deleted, versions cascaded)
+SCHEMA sop2515_evidence (after alembic upgrade head)
+TABLE | COLUMNS | ORG_ID_TYPE | ORG_ID_NULLABLE
+  sop_audit_outbox | 9 | uuid | NO
+  sop_instance_steps | 19 | uuid | NO
+  sop_instances | 13 | uuid | NO
+  sop_template_steps | 15 | uuid | NO
+  sop_template_versions | 13 | uuid | NO
+  sop_templates | 13 | uuid | NO
+INDEXES
+  sop_audit_outbox | ix_sop_audit_outbox_pending
+  sop_audit_outbox | pk_sop_audit_outbox
+  sop_instance_steps | ix_sop_instance_steps_instance
+  sop_instance_steps | pk_sop_instance_steps
+  sop_instance_steps | uq_sop_instance_steps_key
+  sop_instances | ix_sop_instances_template
+  sop_instances | pk_sop_instances
+  sop_template_steps | ix_sop_template_steps_template
+  sop_template_steps | pk_sop_template_steps
+  sop_template_steps | uq_sop_template_steps_key
+  sop_template_versions | ix_sop_template_versions_template
+  sop_template_versions | pk_sop_template_versions
+  sop_template_versions | uq_sop_template_versions_no
+  sop_templates | ix_sop_templates_org_id
+  sop_templates | pk_sop_templates
+  sop_templates | uq_sop_templates_org_code
+SERVER PostgreSQL 16.16 on x86_64-pc-linux-gnu, compiled by gcc (GCC) 12.3.0 20230508 (Anolis OS 12.3.0-15), 64-bit
+PGVECTOR 0.8.7
+FIRST_VERSION_INSERT ok
+DUPLICATE_VERSION_NO_REJECTED uq_sop_template_versions_no
+PROBE_ROWS_LEFT 0
+AUDIT_OUTBOX_CONSTRAINTS pk_sop_audit_outbox PRIMARY KEY (id)
+AUDIT_OUTBOX_INDEXES CREATE INDEX ix_sop_audit_outbox_pending ON sop2515_evidence.sop_audit_outbox USING btree (delivered_at, next_attempt_at) || CREATE UNIQUE INDEX pk_sop_audit_outbox ON sop2515_evidence.sop_audit_outbox USING btree (id)
 EXIT_CODE=0

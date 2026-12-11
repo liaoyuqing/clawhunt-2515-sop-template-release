@@ -1,46 +1,4 @@
-$ python -m pytest tests/test_tenant_isolation.py -q -rA
 ........................                                                 [100%]
-=================================== PASSES ====================================
-___________________ test_org_header_accepts_canonical_uuid ____________________
----------------------------- Captured stderr setup ----------------------------
-INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
-INFO  [alembic.runtime.migration] Will assume transactional DDL.
-INFO  [alembic.runtime.migration] Running upgrade  -> 20261211_0001, sop template release tables
-_________________ test_database_stores_org_id_as_native_uuid __________________
----------------------------- Captured stdout call -----------------------------
-ORG_COLUMN_REPORT {"information_schema": [["sop_instance_steps", "org_id", "uuid", "NO"], ["sop_instances", "org_id", "uuid", "NO"], ["sop_template_steps", "org_id", "uuid", "NO"], ["sop_template_versions", "org_id", "uuid", "NO"], ["sop_templates", "org_id", "uuid", "NO"]], "inspector": {"sop_instance_steps": {"nullable": false, "org_in_pk": false, "org_indexes": [], "type": "UUID"}, "sop_instances": {"nullable": false, "org_in_pk": false, "org_indexes": [], "type": "UUID"}, "sop_template_steps": {"nullable": false, "org_in_pk": false, "org_indexes": [], "type": "UUID"}, "sop_template_versions": {"nullable": false, "org_in_pk": false, "org_indexes": [], "type": "UUID"}, "sop_templates": {"nullable": false, "org_in_pk": false, "org_indexes": ["ix_sop_templates_org_id", "uq_sop_templates_org_code"], "type": "UUID"}}}
-____________________ test_database_rejects_non_uuid_org_id ____________________
----------------------------- Captured stdout call -----------------------------
-NON_UUID_ORG_ID {"exception": "DataError", "dbapi_exception": "InvalidTextRepresentation", "message_head_80": "invalid input syntax for type uuid: \"not-a-uuid\" CONTEXT:  unnamed portal parame"}
-=========================== short test summary info ===========================
-PASSED tests/test_tenant_isolation.py::test_org_header_rejects_malformed_values[missing-None]
-PASSED tests/test_tenant_isolation.py::test_org_header_rejects_malformed_values[not-a-uuid-not-a-uuid]
-PASSED tests/test_tenant_isolation.py::test_org_header_rejects_malformed_values[empty-]
-PASSED tests/test_tenant_isolation.py::test_org_header_rejects_malformed_values[minus-one--1]
-PASSED tests/test_tenant_isolation.py::test_org_header_rejects_malformed_values[numeric-42]
-PASSED tests/test_tenant_isolation.py::test_org_header_rejects_malformed_values[sql-fragment-' OR 1=1 --]
-PASSED tests/test_tenant_isolation.py::test_org_header_rejects_malformed_values[uuid-upper-ABCDEF01-2345-4678-89AB-CDEF01234567]
-PASSED tests/test_tenant_isolation.py::test_org_header_rejects_malformed_values[uuid-braced-{11111111-1111-4111-8111-111111111111}]
-PASSED tests/test_tenant_isolation.py::test_org_header_rejects_malformed_values[uuid-urn-urn:uuid:11111111-1111-4111-8111-111111111111]
-PASSED tests/test_tenant_isolation.py::test_org_header_rejects_malformed_values[uuid-no-hyphen-11111111111141118111111111111111]
-PASSED tests/test_tenant_isolation.py::test_org_header_accepts_canonical_uuid
-PASSED tests/test_tenant_isolation.py::test_cross_tenant_access_is_404_without_leak[get-template]
-PASSED tests/test_tenant_isolation.py::test_cross_tenant_access_is_404_without_leak[get-version]
-PASSED tests/test_tenant_isolation.py::test_cross_tenant_access_is_404_without_leak[put-draft]
-PASSED tests/test_tenant_isolation.py::test_cross_tenant_access_is_404_without_leak[publish]
-PASSED tests/test_tenant_isolation.py::test_cross_tenant_access_is_404_without_leak[disable]
-PASSED tests/test_tenant_isolation.py::test_cross_tenant_access_is_404_without_leak[enable]
-PASSED tests/test_tenant_isolation.py::test_cross_tenant_access_is_404_without_leak[start-instance]
-PASSED tests/test_tenant_isolation.py::test_cross_tenant_access_is_404_without_leak[get-instance]
-PASSED tests/test_tenant_isolation.py::test_cross_tenant_access_is_404_without_leak[complete-step]
-PASSED tests/test_tenant_isolation.py::test_cross_tenant_writes_leave_tenant_a_row_untouched
-PASSED tests/test_tenant_isolation.py::test_tenant_a_keeps_its_own_semantics
-PASSED tests/test_tenant_isolation.py::test_database_stores_org_id_as_native_uuid
-PASSED tests/test_tenant_isolation.py::test_database_rejects_non_uuid_org_id
-24 passed in 24.04s
-EXIT_CODE=0
+24 passed in 24.59s
 
-# observed value
-ORG_COLUMN_REPORT {"information_schema": [["sop_instance_steps", "org_id", "uuid", "NO"], ["sop_instances", "org_id", "uuid", "NO"], ["sop_template_steps", "org_id", "uuid", "NO"], ["sop_template_versions", "org_id", "uuid", "NO"], ["sop_templates", "org_id", "uuid", "NO"]], "inspector": {"sop_instance_steps": {"nullable": false, "org_in_pk": false, "org_indexes": [], "type": "UUID"}, "sop_instances": {"nullable": false, "org_in_pk": false, "org_indexes": [], "type": "UUID"}, "sop_template_steps": {"nullable": false, "org_in_pk": false, "org_indexes": [], "type": "UUID"}, "sop_template_versions": {"nullable": false, "org_in_pk": false, "org_indexes": [], "type": "UUID"}, "sop_templates": {"nullable": false, "org_in_pk": false, "org_indexes": ["ix_sop_templates_org_id", "uq_sop_templates_org_code"], "type": "UUID"}}}
-# observed value
-NON_UUID_ORG_ID {"exception": "DataError", "dbapi_exception": "InvalidTextRepresentation", "message_head_80": "invalid input syntax for type uuid: \"not-a-uuid\" CONTEXT:  unnamed portal parame"}
+EXIT_CODE=0

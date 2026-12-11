@@ -80,19 +80,21 @@ def get_actor(x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None
     return (x_user_id or "system").strip() or "system"
 
 
+def get_audit_sink(request: Request) -> AuditSink | None:
+    # Delivery only: the outbox row is already committed, so this sink is the
+    # best-effort first attempt. A None sink leaves it to the dispatcher.
+    return getattr(request.app.state, "audit_sink", None)
+
+
 def get_site_id(x_site_id: Annotated[uuid.UUID | None, Header(alias="X-Site-Id")] = None) -> uuid.UUID | None:
     return x_site_id
 
 
-def get_audit_sink(request: Request) -> AuditSink:
-    return request.app.state.audit_sink
-
-
 SessionDep = Annotated[Session, Depends(get_session)]
+AuditDep = Annotated[AuditSink | None, Depends(get_audit_sink)]
 OrgDep = Annotated[uuid.UUID, Depends(get_org_id)]
 ActorDep = Annotated[str, Depends(get_actor)]
 SiteDep = Annotated[uuid.UUID | None, Depends(get_site_id)]
-AuditDep = Annotated[AuditSink, Depends(get_audit_sink)]
 
 
 class StepIn(BaseModel):
@@ -169,7 +171,7 @@ def publish_template(
     session: SessionDep,
     org_id: OrgDep,
     actor: ActorDep,
-    audit: AuditDep,
+    audit: AuditDep = None,
 ) -> dict[str, Any]:
     return svc.publish_template(
         session,
@@ -187,7 +189,7 @@ def disable_template(
     session: SessionDep,
     org_id: OrgDep,
     actor: ActorDep,
-    audit: AuditDep,
+    audit: AuditDep = None,
 ) -> dict[str, Any]:
     return svc.disable_template(
         session, template_id=template_id, org_id=org_id, actor=actor, audit=audit
@@ -200,7 +202,7 @@ def enable_template(
     session: SessionDep,
     org_id: OrgDep,
     actor: ActorDep,
-    audit: AuditDep,
+    audit: AuditDep = None,
 ) -> dict[str, Any]:
     return svc.enable_template(
         session, template_id=template_id, org_id=org_id, actor=actor, audit=audit
