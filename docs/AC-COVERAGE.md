@@ -1,12 +1,15 @@
 # AC × 提案承诺 × 实测证据
 
 运行环境（实测）：PostgreSQL 16.16（pgvector 0.8.7），Python 3.11.9。
-测试入口：`SOP_TEST_DATABASE_URL=... python -m pytest -q`，结果 `61 passed in 48.24s`，
+测试入口：`SOP_TEST_DATABASE_URL=... python -m pytest -q`，结果 `61 passed in 48.45s`，
 `EXIT_CODE=0`，原始日志 `evidence/02-pytest.log`。
 离线入口（不需要数据库）：`python -m pytest tests/test_version_isolation_offline.py -q`，
-`3 passed in 0.09s`，`EXIT_CODE=0`，日志 `evidence/06-offline-tests.log`；
-不设数据库变量跑全量为 `28 passed, 33 skipped in 0.98s`，日志
-`evidence/07-no-db-suite.log`。
+`3 passed in 0.11s`，`EXIT_CODE=0`，日志 `evidence/06-offline-tests.log`；
+不设数据库变量跑全量为 `28 passed, 33 skipped in 1.96s`，日志
+`evidence/07-no-db-suite.log`；
+租户隔离与审计失败分别为 `24 passed in 24.04s`（`evidence/08-tenant-isolation.log`）与
+`16 passed in 7.28s`（`evidence/09-audit-failures.log`）；匿名 tarball 干净目录复跑见
+`evidence/10-clean-tarball-run.log`。
 
 ## 一、需求验收标准（REQUIREMENT 优先）
 
@@ -113,7 +116,7 @@ python -m alembic downgrade base
 python -m alembic upgrade head          # 五步全绿，见 evidence/05-alembic-check.log
 python scripts/check_env.py             # 见 evidence/03-postgres-version.log
 export SOP_TEST_DATABASE_URL="$DATABASE_URL"
-python -m pytest -q                     # 61 passed，见 evidence/02-pytest.log
+python -m pytest -q                     # 61 passed in 48.45s，见 evidence/02-pytest.log
 env -u DATABASE_URL -u SOP_TEST_DATABASE_URL python -m pytest tests/test_version_isolation_offline.py -q
-                                        # 3 passed，见 evidence/06-offline-tests.log
+                                        # 3 passed in 0.11s，见 evidence/06-offline-tests.log
 ```

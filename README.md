@@ -125,7 +125,8 @@ SQL 片段一律 `422`，响应体 `{"detail":{"code":"invalid_request","errors"
   每个用例前 TRUNCATE，结束后删除 schema（`SOP_KEEP_SCHEMA=1` 可保留排查）。
   需要 CREATE/DROP SCHEMA 权限。其中 `tests/test_tenant_isolation.py` 覆盖请求头边界、
   跨租户 404 不泄漏、`org_id` 列类型与库内 uuid 约束；`tests/test_audit_sink_failures.py`
-  覆盖审计超时/5xx/连接失败与审计失败时的整笔回滚。全量套件共 61 条（本轮实测）。
+  覆盖审计超时/5xx/连接失败与审计失败时的整笔回滚（9 个测试函数，超时参数化后 16 条用例）。
+  全量套件共 61 条（本轮实测）。
 
 ```bash
 # Linux/macOS
@@ -141,7 +142,7 @@ python -m pytest -q
 
 ```
 .............................................................            [100%]
-61 passed in 48.24s
+61 passed in 48.45s
 EXIT_CODE=0
 ```
 
@@ -149,7 +150,7 @@ EXIT_CODE=0
 
 ```bash
 python -m pytest tests/test_version_isolation_offline.py -q
-# 3 passed in 0.09s, EXIT_CODE=0
+# 3 passed in 0.11s, EXIT_CODE=0
 ```
 
 不设置数据库变量跑全量时，依赖库的集成用例自动 skip（单条 skip，不会整体失败），
@@ -157,12 +158,14 @@ python -m pytest tests/test_version_isolation_offline.py -q
 
 ```bash
 python -m pytest -q
-# 28 passed, 33 skipped in 0.98s, EXIT_CODE=0
+# 28 passed, 33 skipped in 1.96s, EXIT_CODE=0
 ```
 
-证据：`evidence/02-pytest.log`（61 passed）、`evidence/06-offline-tests.log`
-（3 passed）、`evidence/07-no-db-suite.log`（28 passed / 33 skipped）、
-`evidence/08-tenant-isolation.log`、`evidence/09-audit-failures.log`。
+证据（数字以日志为准）：`evidence/02-pytest.log`（`61 passed in 48.45s`）、
+`evidence/06-offline-tests.log`（`3 passed in 0.11s`）、`evidence/07-no-db-suite.log`
+（`28 passed, 33 skipped in 1.96s`）、`evidence/08-tenant-isolation.log`（`24 passed in 24.04s`）、
+`evidence/09-audit-failures.log`（`16 passed in 7.28s`）、`evidence/10-clean-tarball-run.log`
+（匿名 tarball 干净目录复跑记录）。
 逐条 AC 与用例对应见 `docs/AC-COVERAGE.md`。
 
 ## 7. 版本隔离与审计设计

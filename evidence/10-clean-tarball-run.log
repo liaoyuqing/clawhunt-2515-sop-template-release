@@ -1,0 +1,52 @@
+# clean anonymous tarball rerun: codeload tarball of the public repo, extracted to an empty directory
+
+$ python -m alembic upgrade head   # fresh schema, created before the run
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 20261211_0001, sop template release tables
+EXIT_CODE=0
+
+$ python -m alembic current   # fresh schema, created before the run
+20261211_0001 (head)
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+EXIT_CODE=0
+
+$ python -m alembic check   # fresh schema, created before the run
+No new upgrade operations detected.
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.schemas
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.tables
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.types
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.constraints
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.defaults
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.comments
+EXIT_CODE=0
+
+$ python -m alembic downgrade base   # fresh schema, created before the run
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running downgrade 20261211_0001 -> , sop template release tables
+EXIT_CODE=0
+
+$ python -m alembic upgrade head   # fresh schema, created before the run
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 20261211_0001, sop template release tables
+EXIT_CODE=0
+
+$ python -m pytest -q   # DATABASE_URL / SOP_TEST_DATABASE_URL set
+.............................................................            [100%]
+61 passed in 47.51s
+EXIT_CODE=0
+
+$ python -m pytest tests/test_version_isolation_offline.py -q   # DATABASE_URL unset
+...                                                                      [100%]
+3 passed in 0.09s
+EXIT_CODE=0
+
+$ python -m pytest -q   # DATABASE_URL unset
+ss.............sss..ssssssssssss..........ssssssssssssssss...            [100%]
+28 passed, 33 skipped in 0.92s
+EXIT_CODE=0

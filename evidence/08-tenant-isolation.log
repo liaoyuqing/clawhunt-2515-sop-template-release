@@ -37,7 +37,7 @@ PASSED tests/test_tenant_isolation.py::test_cross_tenant_writes_leave_tenant_a_r
 PASSED tests/test_tenant_isolation.py::test_tenant_a_keeps_its_own_semantics
 PASSED tests/test_tenant_isolation.py::test_database_stores_org_id_as_native_uuid
 PASSED tests/test_tenant_isolation.py::test_database_rejects_non_uuid_org_id
-24 passed in 19.65s
+24 passed in 24.04s
 EXIT_CODE=0
 
 # observed value

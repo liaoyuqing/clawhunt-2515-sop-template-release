@@ -43,7 +43,7 @@ PASSED tests/test_audit_sink_failures.py::test_default_timeout_is_documented_val
 PASSED tests/test_audit_sink_failures.py::test_audit_failure_rolls_back_publish
 PASSED tests/test_audit_sink_failures.py::test_audit_failure_on_disable_keeps_template_enabled
 PASSED tests/test_audit_sink_failures.py::test_successful_publish_is_audited_once
-16 passed in 6.50s
+16 passed in 7.28s
 EXIT_CODE=0
 
 # observed value
