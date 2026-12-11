@@ -1,0 +1,10 @@
+# live catalog dump of the alembic-migrated schema (read-only SELECT)
+# sources: pg_constraint, pg_indexes, information_schema.columns
+CONSTRAINTS {"sop_instance_steps": {"uq_sop_instance_steps_key": "UNIQUE (instance_id, step_key)"}, "sop_template_versions": {"uq_sop_template_versions_no": "UNIQUE (template_id, version_no)"}}
+INDEXES {"ix_sop_templates_org_id": "CREATE INDEX ix_sop_templates_org_id ON sop_templates USING btree (org_id)", "uq_sop_templates_org_code": "CREATE UNIQUE INDEX uq_sop_templates_org_code ON sop_templates USING btree (org_id, code) WHERE (deleted_at IS NULL)"}
+ORG_ID_COLUMNS [["sop_instance_steps", "uuid", "NO"], ["sop_instances", "uuid", "NO"], ["sop_template_steps", "uuid", "NO"], ["sop_template_versions", "uuid", "NO"], ["sop_templates", "uuid", "NO"]]
+FIRST_INSERT version_no=1 COMMITTED
+DUPLICATE version_no=1 REJECTED: duplicate key value violates unique constraint "uq_sop_template_versions_no"
+VERSIONS_AFTER_BOTH_INSERTS 1
+PROBE_ROWS_LEFT 0 (probe template deleted, versions cascaded)
+EXIT_CODE=0
