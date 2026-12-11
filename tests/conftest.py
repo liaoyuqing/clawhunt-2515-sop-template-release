@@ -108,12 +108,16 @@ def audit():
     return InMemoryAuditSink()
 
 
-@pytest.fixture()
-def client(audit, db_engine, clean_tables):
+def build_client(db_engine, audit_sink):
     from fastapi.testclient import TestClient
 
     from app.main import create_app
 
-    app = create_app(audit_sink=audit, engine=db_engine)
-    with TestClient(app) as test_client:
+    app = create_app(audit_sink=audit_sink, engine=db_engine)
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.fixture()
+def client(audit, db_engine, clean_tables):
+    with build_client(db_engine, audit) as test_client:
         yield test_client

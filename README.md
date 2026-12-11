@@ -40,12 +40,14 @@ python -m pip install -r requirements.txt
 export DATABASE_URL='postgresql+psycopg://<user>:<password>@<pg-host>:5432/<database>'
 export SOP_DB_SCHEMA=sop_demo          # 可选；不设则用连接默认 schema
 export SOP_AUDIT_URL='https://<audit-service>'   # 可选；不设则审计写入 NullAuditSink
+export SOP_AUDIT_TIMEOUT_SECONDS=3.0            # 可选；审计 HTTP 超时，默认 3.0 秒
 ```
 
 ```powershell
 # Windows PowerShell
 $env:DATABASE_URL='postgresql+psycopg://<user>:<password>@<pg-host>:5432/<database>'
 $env:SOP_DB_SCHEMA='sop_demo'
+$env:SOP_AUDIT_TIMEOUT_SECONDS='3.0'
 ```
 
 若数据库账号没有建 schema 权限，先由 DBA 执行 `CREATE SCHEMA sop_demo;`。
@@ -88,7 +90,15 @@ python -m uvicorn app.main:app --port 8000
 
 预期：启动后进程持续监听 8000 端口，`GET /docs` 可打开 OpenAPI；
 具体监听地址由部署环境决定，本文不打印。
-所有业务接口要求 `X-Org-Id`（UUID）请求头，可选 `X-User-Id`、`X-Site-Id`。
+所有业务接口要求 `X-Org-Id`（严格规范 UUID）请求头，可选 `X-User-Id`、`X-Site-Id`。
+
+**租户标识的边界（诚实说明）**：`X-Org-Id` 为平台网关按登录会话注入的租户标识，
+服务端只做格式与作用域校验（严格 UUID + 422 拒绝 + 全表 `org_id` 过滤 + 库内 uuid 类型
+约束）；端到端的用户认证由平台网关完成，本服务不自行验签。
+校验细节：缺失、空值、重复发送、非 UUID、非规范写法（大写、`{}`、`urn:uuid:`、去连字符）、
+SQL 片段一律 `422`，响应体 `{"detail":{"code":"invalid_request","errors":[...]}}`，
+且不触达数据库；合法 UUID 但属于别的租户时，模板/实例相关接口一律 `404`
+（`template_not_found` / `instance_not_found`），响应体不回显被访问对象的 id、名称、步骤或 SLA。
 
 主要接口：
 
@@ -111,10 +121,11 @@ python -m uvicorn app.main:app --port 8000
 
 - 离线单测 `tests/test_version_isolation_offline.py`（另有 `tests/test_diff_unit.py`）：
   纯函数验证版本选择、快照冻结、`due_at` 计算与 diff，不需要数据库。
-- 依赖数据库的集成测试 16 条：创建独立 schema `sop2515_it`、执行 Alembic 迁移、
+- 依赖数据库的集成测试：创建独立 schema `sop2515_it`、执行 Alembic 迁移、
   每个用例前 TRUNCATE，结束后删除 schema（`SOP_KEEP_SCHEMA=1` 可保留排查）。
-  需要 CREATE/DROP SCHEMA 权限。加上 `tests/test_diff_unit.py` 的 2 条纯 diff 单测，
-  原首轮套件共 18 条；本轮再加 3 条离线版本计划单测，合计 21 条。
+  需要 CREATE/DROP SCHEMA 权限。其中 `tests/test_tenant_isolation.py` 覆盖请求头边界、
+  跨租户 404 不泄漏、`org_id` 列类型与库内 uuid 约束；`tests/test_audit_sink_failures.py`
+  覆盖审计超时/5xx/连接失败与审计失败时的整笔回滚。全量套件共 61 条（本轮实测）。
 
 ```bash
 # Linux/macOS
@@ -129,8 +140,8 @@ python -m pytest -q
 实测输出（2026-12-11，PostgreSQL 16.16）：
 
 ```
-.....................                                                    [100%]
-21 passed in 31.02s
+.............................................................            [100%]
+61 passed in 48.24s
 EXIT_CODE=0
 ```
 
@@ -141,20 +152,23 @@ python -m pytest tests/test_version_isolation_offline.py -q
 # 3 passed in 0.09s, EXIT_CODE=0
 ```
 
-不设置数据库变量跑全量时，16 条集成用例自动 skip，离线用例仍全绿：
+不设置数据库变量跑全量时，依赖库的集成用例自动 skip（单条 skip，不会整体失败），
+离线用例仍全绿：
 
 ```bash
 python -m pytest -q
-# 5 passed, 16 skipped in 0.09s, EXIT_CODE=0
+# 28 passed, 33 skipped in 0.98s, EXIT_CODE=0
 ```
 
-证据：`evidence/02-pytest.log`（21 passed）、`evidence/06-offline-tests.log`
-（3 passed）、`evidence/07-no-db-suite.log`（5 passed / 16 skipped）。
+证据：`evidence/02-pytest.log`（61 passed）、`evidence/06-offline-tests.log`
+（3 passed）、`evidence/07-no-db-suite.log`（28 passed / 33 skipped）、
+`evidence/08-tenant-isolation.log`、`evidence/09-audit-failures.log`。
 逐条 AC 与用例对应见 `docs/AC-COVERAGE.md`。
 
 ## 7. 版本隔离与审计设计
 
-- 发布：`SELECT ... FOR UPDATE` 锁模板行，校验顺序 404 → 403 → 409（已停用）→
+- 发布：`SELECT ... FOR UPDATE` 锁模板行（`WHERE id = ? AND org_id = ?`，跨租户等同不存在），
+  校验顺序 404 → 409（已停用）→
   422（`release_notes` 为空/步骤不完整）→ 计算差异 → 插入版本快照 → 写审计 → 提交。
 - 版本表只追加，快照为 JSONB；草稿步骤修改不会回写历史版本。
 - 实例创建时读取当前 `published_version_no` 的快照，把步骤与 `due_at = started_at + sla`
@@ -168,13 +182,21 @@ python -m pytest -q
 - 审计：`AuditSink` 协议；测试用 `InMemoryAuditSink` 桩断言；未配置 `SOP_AUDIT_URL` 时
   用 `NullAuditSink`；配置后 `HttpAuditSink` 以标准库 `urllib` POST 到
   `<SOP_AUDIT_URL>/events`。这是与 S2-AUDIT 的对接点，本仓库不内置审计服务。
+- 审计投递失败语义：每次请求有界超时 `SOP_AUDIT_TIMEOUT_SECONDS`（默认 3.0 秒，
+  非法值回落默认），超时 → `audit sink timed out after Ns`、5xx → `audit sink returned
+  HTTP <code>`、连接失败 → `audit sink unavailable: ...`，三者都抛 `AuditDeliveryError`；
+  服务在提交前投递审计，投递失败即回滚并返回 `503 {"detail":{"code":"audit_unavailable"}}`，
+  不会出现「已发布但无审计」的半提交状态。
 - 不引入任何向境外发送数据的第三方 SDK；不引入 Redis（本单无此依赖）。
 
 ## 8. 边界（已知缺口）
 
 - 不提供「把运行中实例迁移到新版本」：需求只要求隔离，旧实例保持启动时版本。
-- 审计 HTTP 对接为接口桩实现，未连真实审计服务；集成测试用内存桩断言事件内容。
+- 审计 HTTP 对接为接口桩实现，未连真实审计服务；超时/5xx/连接失败用 `monkeypatch` 打桩
+  `urllib.request.urlopen` 验证（不打真实网络），集成测试用内存桩断言事件内容。
 - 离线单测覆盖版本计划与 diff 的纯函数层；HTTP 路由、数据库约束与审计落库仍由
   PostgreSQL 16 集成测试覆盖。
-- 未做鉴权/多租户用户体系，`X-Org-Id` 仅用于租户隔离校验。
+- 租户标识边界见第 5 节：`X-Org-Id` 为平台网关按登录会话注入的租户标识，服务端只做
+  格式与作用域校验（严格 UUID + 422 拒绝 + 全表 `org_id` 过滤 + 库内 uuid 类型约束）；
+  端到端用户认证由平台网关完成，本服务不自行验签。
 - 未使用 pgvector 列（本单无向量检索需求），但迁移/测试均在启用 pgvector 的 PG16 上执行。

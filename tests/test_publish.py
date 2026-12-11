@@ -40,7 +40,8 @@ def test_blank_release_notes_returns_422_and_creates_no_version(client):
 
     assert response.status_code == 422
     detail = response.json()["detail"]
-    assert detail == [
+    assert detail["code"] == "validation_error"
+    assert detail["errors"] == [
         {
             "loc": ["body", "release_notes"],
             "msg": "release_notes must not be blank",
@@ -59,7 +60,7 @@ def test_missing_release_notes_field_returns_422(client):
     )
 
     assert response.status_code == 422
-    locs = [item["loc"] for item in response.json()["detail"]]
+    locs = [item["loc"] for item in response.json()["detail"]["errors"]]
     assert ["body", "release_notes"] in locs
 
 
@@ -72,7 +73,7 @@ def test_publish_without_steps_returns_422(client):
     )
 
     assert response.status_code == 422
-    assert response.json()["detail"][0]["msg"] == "at least one step is required"
+    assert response.json()["detail"]["errors"][0]["msg"] == "at least one step is required"
 
 
 def test_publish_with_incomplete_step_returns_422_with_step_key(client):
@@ -87,7 +88,7 @@ def test_publish_with_incomplete_step_returns_422_with_step_key(client):
     )
 
     assert response.status_code == 422
-    locs = [item["loc"] for item in response.json()["detail"]]
+    locs = [item["loc"] for item in response.json()["detail"]["errors"]]
     assert ["body", "steps", "tour", "title"] in locs
     after = client.get(f"/api/sop/templates/{template['id']}", headers=headers()).json()
     assert after["published_version_no"] is None
@@ -145,15 +146,17 @@ def test_publish_disabled_template_returns_409_and_enable_restores(client):
     assert result["version_no"] == 2
 
 
-def test_publish_from_another_org_returns_403(client):
+def test_publish_from_another_org_returns_404(client):
+    # Cross-tenant access is indistinguishable from a missing row on purpose, so
+    # the caller cannot probe whether another tenant owns this id.
     template = create_template(client)
     response = client.post(
         f"/api/sop/templates/{template['id']}/publish",
         json={"release_notes": "越权"},
         headers=headers(OTHER_ORG),
     )
-    assert response.status_code == 403
-    assert response.json()["detail"]["code"] == "org_mismatch"
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "template_not_found"
 
     # The template itself is still readable by its owner and untouched.
     detail = client.get(f"/api/sop/templates/{template['id']}", headers=headers()).json()

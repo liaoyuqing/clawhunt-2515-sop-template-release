@@ -4,6 +4,7 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Request
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -18,8 +19,61 @@ def get_session(request: Request):
         yield session
 
 
-def get_org_id(x_org_id: Annotated[uuid.UUID, Header(alias="X-Org-Id")]) -> uuid.UUID:
-    return x_org_id
+def get_org_id(request: Request) -> uuid.UUID:
+    """Resolve the tenant id from the X-Org-Id header.
+
+    The header is injected by the platform gateway from the login session. This
+    service only verifies its shape: exactly one value, a strict canonical UUID
+    (lower-case hex, no urn:uuid: prefix, no braces, no upper case). Anything else
+    is rejected with 422 before any query runs, so a malformed or ambiguous tenant
+    id can never reach the org-scoped SQL.
+    """
+    values = request.headers.getlist("X-Org-Id")
+    raw = values[0].strip() if values else None
+    if not raw:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "missing",
+                    "loc": ["header", "X-Org-Id"],
+                    "msg": "X-Org-Id header is required",
+                }
+            ]
+        )
+    if len(values) > 1:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ["header", "X-Org-Id"],
+                    "msg": "X-Org-Id must be sent exactly once",
+                }
+            ]
+        )
+    try:
+        org_id = uuid.UUID(raw)
+    except (ValueError, AttributeError, TypeError):
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ["header", "X-Org-Id"],
+                    "msg": "X-Org-Id must be a UUID",
+                }
+            ]
+        )
+    if str(org_id) != raw:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ["header", "X-Org-Id"],
+                    "msg": "X-Org-Id must be canonical lower-case hex without braces or prefixes",
+                    "code": "org_id_not_canonical",
+                }
+            ]
+        )
+    return org_id
 
 
 def get_actor(x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None) -> str:

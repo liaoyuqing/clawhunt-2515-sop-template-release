@@ -1,6 +1,6 @@
-from __future__ import annotations
-
 import json
+import os
+import socket
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -48,15 +48,32 @@ class AuditDeliveryError(RuntimeError):
     pass
 
 
+DEFAULT_AUDIT_TIMEOUT_SECONDS = 3.0
+
+
+def audit_timeout_from_env(default: float = DEFAULT_AUDIT_TIMEOUT_SECONDS) -> float:
+    """Read SOP_AUDIT_TIMEOUT_SECONDS; unset/blank/non-numeric/<=0 fall back to default."""
+    raw = os.environ.get("SOP_AUDIT_TIMEOUT_SECONDS")
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 class HttpAuditSink:
     """S2-AUDIT integration point, implemented with the standard library only.
 
     Sends POST <SOP_AUDIT_URL>/events with the event JSON. Failure raises
-    AuditDeliveryError so the caller can abort the business transaction instead of
-    silently losing the audit trail.
+    AuditDeliveryError so the caller aborts the business transaction instead of
+    silently losing the audit trail. Each call is bounded by ``timeout`` seconds
+    (connect+read), configurable via SOP_AUDIT_TIMEOUT_SECONDS (default 3.0),
+    so a hung audit service cannot block the request thread indefinitely.
     """
 
-    def __init__(self, base_url: str, timeout: float = 3.0) -> None:
+    def __init__(self, base_url: str, timeout: float = DEFAULT_AUDIT_TIMEOUT_SECONDS) -> None:
         self.endpoint = base_url.rstrip("/") + "/events"
         self.timeout = timeout
 
@@ -72,14 +89,18 @@ class HttpAuditSink:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 if response.status >= 300:
                     raise AuditDeliveryError(f"audit sink returned HTTP {response.status}")
-        except OSError as exc:  # URLError/HTTPError/timeout all subclass OSError
+        except (socket.timeout, TimeoutError) as exc:
+            raise AuditDeliveryError(
+                f"audit sink timed out after {self.timeout:g}s: {exc}"
+            ) from exc
+        except OSError as exc:  # URLError/HTTPError/connection errors subclass OSError
             raise AuditDeliveryError(f"audit sink unavailable: {exc}") from exc
 
 
 def build_audit_sink(url: str | None) -> AuditSink:
     if not url:
         return NullAuditSink()
-    return HttpAuditSink(url)
+    return HttpAuditSink(url, timeout=audit_timeout_from_env())
 
 
 def utcnow() -> datetime:

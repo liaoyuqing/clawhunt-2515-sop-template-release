@@ -8,9 +8,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .audit import AuditEvent, AuditSink, utcnow
+from .audit import AuditDeliveryError, AuditEvent, AuditSink, utcnow
 from .diff import compute_diff
-from .errors import Conflict, Forbidden, NotFound, ValidationFailed
+from .errors import Conflict, NotFound, ValidationFailed
 from .models import (
     SopInstance,
     SopInstanceStep,
@@ -122,29 +122,33 @@ def normalize_steps(raw_steps: list[Any]) -> list[dict[str, Any]]:
 def _get_template_for_update(
     session: Session, template_id: uuid.UUID, org_id: uuid.UUID, *, share: bool = False
 ) -> SopTemplate:
+    # org_id is part of the WHERE clause, so another tenant's row is indistinguishable
+    # from a missing row: both yield 404 without leaking the existence of the row.
     stmt = (
         select(SopTemplate)
-        .where(SopTemplate.id == template_id, SopTemplate.deleted_at.is_(None))
+        .where(
+            SopTemplate.id == template_id,
+            SopTemplate.org_id == org_id,
+            SopTemplate.deleted_at.is_(None),
+        )
         .with_for_update(read=share)
     )
     template = session.execute(stmt).scalar_one_or_none()
     if template is None:
-        raise NotFound("template_not_found", template_id=str(template_id))
-    if template.org_id != org_id:
-        raise Forbidden("org_mismatch")
+        raise NotFound("template_not_found")
     return template
 
 
 def _get_template(session: Session, template_id: uuid.UUID, org_id: uuid.UUID) -> SopTemplate:
     template = session.execute(
         select(SopTemplate).where(
-            SopTemplate.id == template_id, SopTemplate.deleted_at.is_(None)
+            SopTemplate.id == template_id,
+            SopTemplate.org_id == org_id,
+            SopTemplate.deleted_at.is_(None),
         )
     ).scalar_one_or_none()
     if template is None:
-        raise NotFound("template_not_found", template_id=str(template_id))
-    if template.org_id != org_id:
-        raise Forbidden("org_mismatch")
+        raise NotFound("template_not_found")
     return template
 
 
@@ -419,6 +423,9 @@ def publish_template(
     template.status = "published"
     template.updated_at = now
 
+    # Deliver the audit record before committing: if the audit service times out
+    # or answers 5xx, AuditDeliveryError propagates and the request session is
+    # rolled back, so no half-published version survives without an audit trail.
     audit.record(
         AuditEvent(
             event_type="sop.template.published",
@@ -443,6 +450,9 @@ def publish_template(
         raise Conflict(
             "version_conflict", template_id=str(template_id), version_no=new_version_no
         ) from exc
+    except AuditDeliveryError:
+        session.rollback()
+        raise
 
     return {
         "template_id": str(template.id),
@@ -631,12 +641,12 @@ def get_instance_view(
     session: Session, *, instance_id: uuid.UUID, org_id: uuid.UUID
 ) -> dict[str, Any]:
     instance = session.execute(
-        select(SopInstance).where(SopInstance.id == instance_id)
+        select(SopInstance).where(
+            SopInstance.id == instance_id, SopInstance.org_id == org_id
+        )
     ).scalar_one_or_none()
     if instance is None:
-        raise NotFound("instance_not_found", instance_id=str(instance_id))
-    if instance.org_id != org_id:
-        raise Forbidden("org_mismatch")
+        raise NotFound("instance_not_found")
     return instance_to_dict(instance, _instance_steps(session, instance.id))
 
 
@@ -649,12 +659,12 @@ def complete_step(
     actor: str,
 ) -> dict[str, Any]:
     instance = session.execute(
-        select(SopInstance).where(SopInstance.id == instance_id).with_for_update()
+        select(SopInstance)
+        .where(SopInstance.id == instance_id, SopInstance.org_id == org_id)
+        .with_for_update()
     ).scalar_one_or_none()
     if instance is None:
-        raise NotFound("instance_not_found", instance_id=str(instance_id))
-    if instance.org_id != org_id:
-        raise Forbidden("org_mismatch")
+        raise NotFound("instance_not_found")
     if instance.status != "running":
         raise Conflict("instance_not_running", instance_id=str(instance.id), status=instance.status)
 
