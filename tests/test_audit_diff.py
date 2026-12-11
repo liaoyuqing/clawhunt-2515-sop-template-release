@@ -55,16 +55,31 @@ def test_audit_event_for_publish_contains_added_removed_modified_diff(client, au
     assert event.actor == "qa-user"
 
 
-def test_disable_writes_audit_event_without_step_diff(client, audit):
+def test_disable_writes_audit_event_with_frozen_diff(client, audit):
     template = create_template(client)
     publish(client, template["id"], notes="v1")
     client.post(f"/api/sop/templates/{template['id']}/disable", headers=headers())
 
-    assert [event.event_type for event in audit.calls] == [
-        "sop.template.published",
-        "sop.template.disabled",
+    disabled_events = [
+        event for event in audit.calls if event.event_type == "sop.template.disabled"
     ]
-    event = audit.calls[-1]
-    assert event.diff is None
-    assert event.context["published_version_no"] == 1
+    assert len(disabled_events) == 1
+    event = disabled_events[0]
+    assert event.diff == {
+        "from_version_no": 1,
+        "to_version_no": 1,
+        "added": [],
+        "removed": [],
+        "modified": [],
+        "reordered": [],
+        "unchanged": ["check-in", "tour", "patrol"],
+    }
+    payload = event.as_payload()
+    assert payload["diff"]["unchanged"] == ["check-in", "tour", "patrol"]
+    assert event.context == {
+        "published_version_no": 1,
+        "disabled_by": "qa-user",
+        "step_count": 3,
+    }
     assert event.entity_id == template["id"]
+    assert event.occurred_at

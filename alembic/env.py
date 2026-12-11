@@ -31,7 +31,6 @@ with connectable.connect() as connection:
     context.configure(
         connection=connection,
         target_metadata=Base.metadata,
-        version_table_schema=schema,
         compare_type=True,
     )
     with context.begin_transaction():

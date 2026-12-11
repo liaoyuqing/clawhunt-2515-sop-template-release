@@ -1,0 +1,4 @@
+$ python -m pytest tests/test_version_isolation_offline.py -q
+...                                                                      [100%]
+3 passed in 0.09s
+EXIT_CODE=0

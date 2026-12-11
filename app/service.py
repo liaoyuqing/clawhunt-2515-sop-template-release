@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, select
@@ -18,6 +18,7 @@ from .models import (
     SopTemplateStep,
     SopTemplateVersion,
 )
+from .versioning import build_instance_plan, frozen_diff
 
 SNAPSHOT_FIELDS = (
     "step_key",
@@ -470,6 +471,15 @@ def disable_template(
     template.disabled_at = now
     template.disabled_by = actor
     template.updated_at = now
+    published_version = None
+    if template.published_version_no:
+        published_version = session.execute(
+            select(SopTemplateVersion).where(
+                SopTemplateVersion.template_id == template.id,
+                SopTemplateVersion.version_no == template.published_version_no,
+            )
+        ).scalar_one_or_none()
+    diff = frozen_diff(published_version.snapshot if published_version else None)
     audit.record(
         AuditEvent(
             event_type="sop.template.disabled",
@@ -478,8 +488,12 @@ def disable_template(
             org_id=str(template.org_id),
             actor=actor,
             occurred_at=now.isoformat(),
-            diff=None,
-            context={"published_version_no": template.published_version_no},
+            diff=diff,
+            context={
+                "published_version_no": template.published_version_no,
+                "disabled_by": actor,
+                "step_count": len(diff["unchanged"]),
+            },
         )
     )
     session.commit()
@@ -578,7 +592,8 @@ def start_instance(
     session.flush()
 
     steps: list[SopInstanceStep] = []
-    for step in version.snapshot["steps"]:
+    plan = build_instance_plan(version.snapshot, now)
+    for step in plan["steps"]:
         instance_step = SopInstanceStep(
             org_id=template.org_id,
             site_id=template.site_id,
@@ -590,7 +605,7 @@ def start_instance(
             sla_minutes=step["sla_minutes"],
             required_role=step["required_role"],
             checklist=step["checklist"],
-            due_at=now + timedelta(minutes=step["sla_minutes"]),
+            due_at=step["due_at"],
             status="pending",
             created_by=actor,
             created_at=now,

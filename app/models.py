@@ -51,6 +51,7 @@ class SopTemplate(Base, TimestampMixin):
 
     __table_args__ = (
         CheckConstraint("status IN ('draft', 'published', 'disabled')", name="ck_sop_templates_status"),
+        Index("ix_sop_templates_org_id", "org_id"),
         Index(
             "uq_sop_templates_org_code",
             "org_id",

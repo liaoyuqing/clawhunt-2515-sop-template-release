@@ -1,3 +1,4 @@
-..................                                                       [100%]
-18 passed in 29.61s
+$ python -m pytest -q
+.....................                                                    [100%]
+21 passed in 31.02s
 EXIT_CODE=0

@@ -1,0 +1,4 @@
+﻿$ python -m pytest -q   # DATABASE_URL unset
+ss..ssssssssssssss...                                                    [100%]
+5 passed, 16 skipped in 0.09s
+EXIT_CODE=0

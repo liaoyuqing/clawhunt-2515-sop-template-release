@@ -15,22 +15,17 @@ SCHEMA = "sop2515_it"
 def _database_url() -> str:
     url = os.environ.get("SOP_TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
     if not url:
-        pytest.exit(
-            "SOP_TEST_DATABASE_URL (or DATABASE_URL) must point at a PostgreSQL 16 database",
-            returncode=2,
+        pytest.skip(
+            "SOP_TEST_DATABASE_URL (or DATABASE_URL) is required for PostgreSQL integration tests; "
+            "offline unit tests do not need a database"
         )
     return url
 
 
-URL = _database_url()
-os.environ["DATABASE_URL"] = URL
-os.environ["SOP_DB_SCHEMA"] = SCHEMA
-
-
-def _connect(autocommit: bool = False):
+def _connect(url: str, autocommit: bool = False):
     import psycopg
 
-    dsn = URL.replace("postgresql+psycopg://", "postgresql://", 1)
+    dsn = url.replace("postgresql+psycopg://", "postgresql://", 1)
     last_error: Exception | None = None
     for attempt in range(4):
         try:
@@ -47,39 +42,48 @@ def _quote(identifier: str) -> str:
     return '"' + identifier.replace('"', '""') + '"'
 
 
-def _reset_schema() -> None:
-    with _connect(autocommit=True) as conn:
+def _reset_schema(url: str) -> None:
+    with _connect(url, autocommit=True) as conn:
         conn.execute(f"DROP SCHEMA IF EXISTS {_quote(SCHEMA)} CASCADE")
         conn.execute(f"CREATE SCHEMA {_quote(SCHEMA)}")
 
 
-def _drop_schema() -> None:
-    with _connect(autocommit=True) as conn:
+def _drop_schema(url: str) -> None:
+    with _connect(url, autocommit=True) as conn:
         conn.execute(f"DROP SCHEMA IF EXISTS {_quote(SCHEMA)} CASCADE")
 
 
 @pytest.fixture(scope="session")
-def db_engine():
+def database_url() -> str:
+    return _database_url()
+
+
+@pytest.fixture(scope="session")
+def db_engine(database_url):
     engine = create_engine(
-        URL, pool_pre_ping=True, connect_args={"options": f"-c search_path={SCHEMA}"}
+        database_url,
+        pool_pre_ping=True,
+        connect_args={"options": f"-c search_path={SCHEMA}"},
     )
     yield engine
     engine.dispose()
 
 
-@pytest.fixture(scope="session", autouse=True)
-def migrated_database(db_engine):
+@pytest.fixture(scope="session")
+def migrated_database(db_engine, database_url):
     from alembic import command
     from alembic.config import Config
 
-    _reset_schema()
+    os.environ["DATABASE_URL"] = database_url
+    os.environ["SOP_DB_SCHEMA"] = SCHEMA
+    _reset_schema(database_url)
     command.upgrade(Config(str(ROOT / "alembic.ini")), "head")
     yield
     if os.environ.get("SOP_KEEP_SCHEMA") != "1":
-        _drop_schema()
+        _drop_schema(database_url)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture()
 def clean_tables(migrated_database, db_engine):
     for attempt in range(3):
         try:
@@ -105,7 +109,7 @@ def audit():
 
 
 @pytest.fixture()
-def client(audit, db_engine):
+def client(audit, db_engine, clean_tables):
     from fastapi.testclient import TestClient
 
     from app.main import create_app

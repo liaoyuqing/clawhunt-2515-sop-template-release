@@ -7,7 +7,7 @@ FastAPI + SQLAlchemy 2 + Alembic + PostgreSQL 16（pgvector 服务器）实现�
 ## 1. 目录
 
 ```
-app/                 # FastAPI 路由、服务层、模型、审计、diff
+app/                 # FastAPI 路由、服务层、模型、审计、diff、版本计划
 alembic/             # 真实迁移（5 张业务表 + 索引/约束）
 tests/               # pytest 集成测试（真实 PostgreSQL 16）
 scripts/check_env.py # 打印 PG 版本/pgvector/已迁移表
@@ -57,6 +57,7 @@ $env:SOP_DB_SCHEMA='sop_demo'
 ```bash
 python -m alembic upgrade head
 python -m alembic current
+python -m alembic check      # 模型与迁移必须零漂移
 ```
 
 预期输出（实测，`SOP_DB_SCHEMA=sop2515_evidence`，全新 schema）：
@@ -69,7 +70,10 @@ EXIT_CODE=0
 20261211_0001 (head)
 ```
 
-证据：`evidence/01-alembic-upgrade.log`；迁移后表清单与环境版本见
+全新 schema 上的五步往返（upgrade → current → check → downgrade base → upgrade）
+全部 `EXIT_CODE=0`，其中 `check` 输出 `No new upgrade operations detected.`，
+原始输出见 `evidence/05-alembic-check.log`。首次升级证据见
+`evidence/01-alembic-upgrade.log`；迁移后表清单与环境版本见
 `evidence/03-postgres-version.log`（PostgreSQL 16.16 / pgvector 0.8.7，含 5 张业务表）。
 
 迁移创建：`sop_templates`、`sop_template_steps`、`sop_template_versions`、
@@ -79,10 +83,11 @@ EXIT_CODE=0
 ## 5. 启动
 
 ```bash
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+python -m uvicorn app.main:app --port 8000
 ```
 
-预期：`Uvicorn running on http://0.0.0.0:8000`，`GET /docs` 可打开 OpenAPI。
+预期：启动后进程持续监听 8000 端口，`GET /docs` 可打开 OpenAPI；
+具体监听地址由部署环境决定，本文不打印。
 所有业务接口要求 `X-Org-Id`（UUID）请求头，可选 `X-User-Id`、`X-Site-Id`。
 
 主要接口：
@@ -102,8 +107,14 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 ## 6. 测试（真实 PostgreSQL 16，非 SQLite）
 
-测试会创建独立 schema `sop2515_it`、执行 Alembic 迁移、每个用例前 TRUNCATE，
-结束后删除 schema（`SOP_KEEP_SCHEMA=1` 可保留排查）。需要 CREATE/DROP SCHEMA 权限。
+测试分两层：
+
+- 离线单测 `tests/test_version_isolation_offline.py`（另有 `tests/test_diff_unit.py`）：
+  纯函数验证版本选择、快照冻结、`due_at` 计算与 diff，不需要数据库。
+- 依赖数据库的集成测试 16 条（含 `tests/test_diff_unit.py` 2 条纯 diff 单测时，
+  原首轮套件共 18 条）：创建独立 schema `sop2515_it`、执行 Alembic 迁移、每个用例前
+  TRUNCATE，结束后删除 schema（`SOP_KEEP_SCHEMA=1` 可保留排查）。需要 CREATE/DROP
+  SCHEMA 权限。
 
 ```bash
 # Linux/macOS
@@ -118,12 +129,28 @@ python -m pytest -q
 实测输出（2026-12-11，PostgreSQL 16.16）：
 
 ```
-..................                                                       [100%]
-18 passed in 29.61s
+.....................                                                    [100%]
+21 passed in 31.02s
 EXIT_CODE=0
 ```
 
-证据：`evidence/02-pytest.log`。逐条 AC 与用例对应见 `docs/AC-COVERAGE.md`。
+离线可复现（不设置 `DATABASE_URL`，只跑纯函数单测）：
+
+```bash
+python -m pytest tests/test_version_isolation_offline.py -q
+# 3 passed in 0.09s, EXIT_CODE=0
+```
+
+不设置数据库变量跑全量时，16 条集成用例自动 skip，离线用例仍全绿：
+
+```bash
+python -m pytest -q
+# 5 passed, 16 skipped in 0.09s, EXIT_CODE=0
+```
+
+证据：`evidence/02-pytest.log`（21 passed）、`evidence/06-offline-tests.log`
+（3 passed）、`evidence/07-no-db-suite.log`（5 passed / 16 skipped）。
+逐条 AC 与用例对应见 `docs/AC-COVERAGE.md`。
 
 ## 7. 版本隔离与审计设计
 
@@ -133,7 +160,9 @@ EXIT_CODE=0
 - 实例创建时读取当前 `published_version_no` 的快照，把步骤与 `due_at = started_at + sla`
   物化进 `sop_instance_steps`；实例读取不 join 模板/版本表，因此后续发布不影响旧实例。
 - 停用只改模板状态，不删除/不改版本；新实例返回 409 `template_disabled`，
-  已启动实例仍可继续完成步骤。
+  已启动实例仍可继续完成步骤。停用也写审计：`diff` 的 `unchanged` 为被停用版本
+  的全部 `step_key`（快照冻结，`added/removed/modified/reordered` 为空），
+  `context` 含 `published_version_no`、`disabled_by`、`step_count`。
 - 差异按 `step_key` 对齐，输出 `added/removed/modified/reordered/unchanged`，
   `modified` 为逐字段 `{step_key, field, from, to}`。
 - 审计：`AuditSink` 协议；测试用 `InMemoryAuditSink` 桩断言；未配置 `SOP_AUDIT_URL` 时
@@ -145,5 +174,7 @@ EXIT_CODE=0
 
 - 不提供「把运行中实例迁移到新版本」：需求只要求隔离，旧实例保持启动时版本。
 - 审计 HTTP 对接为接口桩实现，未连真实审计服务；集成测试用内存桩断言事件内容。
+- 离线单测覆盖版本计划与 diff 的纯函数层；HTTP 路由、数据库约束与审计落库仍由
+  PostgreSQL 16 集成测试覆盖。
 - 未做鉴权/多租户用户体系，`X-Org-Id` 仅用于租户隔离校验。
 - 未使用 pgvector 列（本单无向量检索需求），但迁移/测试均在启用 pgvector 的 PG16 上执行。
