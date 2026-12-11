@@ -1,0 +1,74 @@
+# AC × 提案承诺 × 实测证据
+
+运行环境（实测）：PostgreSQL 16.16（pgvector 0.8.7），Python 3.11.9。
+测试入口：`SOP_TEST_DATABASE_URL=... python -m pytest -q`，结果 `18 passed in 29.61s`，
+`EXIT_CODE=0`，原始日志 `evidence/02-pytest.log`。
+
+## 一、需求验收标准（REQUIREMENT 优先）
+
+| AC | 入口/输入 | 操作 | 预期 | 实测 | 证据 |
+| --- | --- | --- | --- | --- | --- |
+| AC1 版本隔离 | v1 模板（第 3 步 `patrol` SLA=120）先发布；已启动实例 A | 改草稿为 60 → 发布 v2 → 启动实例 B；再查 A 并完成 A | A 仍为版本 1、SLA=120、`due_at` 不变；B 为版本 2、SLA=60、按 60 算 due；A 可执行完成 | A `template_version_no=1`、`sla_minutes=120`、`due_at` 与启动时相同；B `version_no=2`、`sla_minutes=60`；A 三步完成后 `status=completed` | `tests/test_version_isolation.py::test_v1_instance_keeps_old_sla_after_v2_publish`；`evidence/02-pytest.log` |
+| AC2 停用 | 已发布模板 + 已启动实例 | 停用模板 → 再次 POST `/instances` → 完成旧实例 | 新实例 409 `template_disabled`；旧实例可完成 | 停用 200 且 `disabled_at` 非空；新实例 409；旧实例三步完成 200，最终 `completed` | `tests/test_disable.py::test_disable_blocks_new_instances_but_running_instance_finishes`；`evidence/02-pytest.log` |
+| AC3 release_notes 校验 | 草稿模板（可含不完整步骤） | POST `/publish`，`release_notes` 为空白 / 缺字段 | 422，且不产生版本 | 422；`detail=[{loc:["body","release_notes"],msg:"release_notes must not be blank"}]`；`published_version_no` 仍为 null、状态 draft | `tests/test_publish.py::test_blank_release_notes_returns_422_and_creates_no_version`、`::test_missing_release_notes_field_returns_422`；`evidence/02-pytest.log` |
+| AC4 审计差异摘要 | v1（sign/report/patrol）→ 删除 sign、patrol SLA 120→90、新增 chk-lock；审计用内存桩 | 发布 v2 | 审计事件含 added/removed/modified 摘要 | `event_type=sop.template.published`；`added=[{step_key:chk-lock,step_no:4,title:复核门锁}]`；`removed=[{step_key:sign,step_no:1,title:签字确认}]`；`modified=[{step_key:patrol,field:sla_minutes,from:120,to:90}]`；`unchanged=1` | `tests/test_audit_diff.py::test_audit_event_for_publish_contains_added_removed_modified_diff`；`evidence/02-pytest.log` |
+
+### AC1 补充说明
+
+- 只改草稿不发布时，实例 A 仍读 120（`replace_draft` 后立即断言）。
+- 发布 v2 后实例 A 的 `due_at` 与首次启动时逐字相等（`datetime.fromisoformat` 比较，
+  避免时区字符串表示差异造成假失败）。
+- 实例读取只查 `sop_instance_steps`，不 join 模板/版本表，结构上保证隔离。
+
+### AC2 补充说明
+
+- 停用不修改/删除已发布版本：`test_disable_keeps_published_version_and_second_disable_conflicts`
+  断言 `published_version_no` 仍为 1、草稿步骤仍为 `check-in/tour/patrol`，重复停用 409
+  `template_already_disabled`。
+
+### AC3 补充说明
+
+- 空白字符串（`"   "`）在服务层 `strip` 后判空，返回 422；缺失字段由 Pydantic 返回 422，
+  两者都不写版本。
+- 额外覆盖：空步骤 422 `at least one step is required`；步骤缺 title 422 且 `loc` 指向
+  `["body","steps","tour","title"]`；停用后发布 409；越权发布 403；未知模板/版本 404。
+- 校验顺序与提案一致：404 → 403 → 409 disabled → 422 空 notes → 422 步骤完整性。
+
+### AC4 补充说明
+
+- 差异按 `step_key` 对齐，重排不会误报为「删除+新增」：
+  `tests/test_diff_unit.py::test_reorder_is_not_reported_as_delete_plus_add`。
+- 逐字段修改：`tests/test_diff_unit.py::test_field_changes_are_reported_per_field`。
+- 停用审计事件 `diff=None`，`context.published_version_no=1`：
+  `tests/test_audit_diff.py::test_disable_writes_audit_event_without_step_diff`。
+
+## 二、提案承诺逐条核对
+
+| 提案承诺 | 实际产物 | 结论 |
+| --- | --- | --- |
+| 5 张表：templates/steps/versions/instances/instance_steps | 迁移 `20261211_0001` 建 5 表（证据 03 表清单） | 一致 |
+| 版本 append-only JSONB 快照 | `sop_template_versions.snapshot` JSONB，仅插入；改草稿后 v1 快照不变（`test_publish_rewrites_draft_snapshot_but_keeps_published_versions`） | 一致 |
+| 实例创建时物化步骤并算死 `due_at` | `start_instance` 从版本快照插入 `sop_instance_steps`，`due_at = started_at + sla`（AC1 断言） | 一致 |
+| 发布校验顺序 404→403→409→422 notes→422 步骤→diff→版本→审计 | `publish_template` 按此顺序；测试覆盖 404/403/409/422 | 一致 |
+| diff 按 step_key，含 added/removed/modified/reordered/unchanged；modified 为逐字段 | `app/diff.py`；AC4 断言精确列表；reorder 单测 | 一致 |
+| 停用不动版本，新实例 409 | `disable_template` 只改状态；AC2 断言 | 一致 |
+| 审计 AuditSink 协议 + 内存桩，生产 HttpAuditSink | `app/audit.py`；测试用 `InMemoryAuditSink`；`HttpAuditSink` 用标准库 urllib | 一致 |
+| 不做实例迁移到新版本（README 写明） | README §8 边界；实例只读自身步骤 | 一致 |
+| 本单不用 Redis/pgvector 列 | requirements 无 redis；迁移无 vector 列；PG 服务器启用 pgvector 0.8.7 仅作环境事实 | 一致 |
+
+## 三、两轮验证
+
+1. 需求验证：上表 AC1–AC4 逐条映射到测试函数与断言值，全部通过。
+2. 提案/AC 一致性验证：第二节逐条核对，未发现提案与 REQUIREMENT 冲突；
+   REQUIREMENT 未要求、提案也未承诺的「实例迁移」明确列为边界。
+
+## 四、可复现命令
+
+```bash
+export DATABASE_URL='postgresql+psycopg://<user>:<password>@<pg-host>:5432/<database>'
+export SOP_DB_SCHEMA=sop2515_evidence
+python -m alembic upgrade head          # 见 evidence/01-alembic-upgrade.log
+python scripts/check_env.py             # 见 evidence/03-postgres-version.log
+export SOP_TEST_DATABASE_URL="$DATABASE_URL"
+python -m pytest -q                     # 18 passed，见 evidence/02-pytest.log
+```

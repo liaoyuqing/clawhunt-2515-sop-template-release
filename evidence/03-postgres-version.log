@@ -1,0 +1,6 @@
+server_version: 16.16
+version: PostgreSQL 16.16 on x86_64-pc-linux-gnu, compiled by gcc (GCC) 12.3.0 20230508 (Anolis OS 12.3.0-15), 64-bit
+pgvector: 0.8.7
+schema: sop2515_evidence
+tables: alembic_version, sop_instance_steps, sop_instances, sop_template_steps, sop_template_versions, sop_templates
+EXIT_CODE=0
